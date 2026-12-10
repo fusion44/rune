@@ -451,6 +451,18 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         } else {
             color = layer_load(vec2<i32>(floor(p)), additive);
         }
+        // The composite's atlas slot can instead hold a normalized, reduced frost image.
+        // Both images are premultiplied; interpolate before applying opacity and the clip.
+        if (i.fill.r > 0.0 && all(p >= vec2<f32>(0.0)) && all(p < i.rect.zw)) {
+            let dims = vec2<i32>(textureDimensions(atlas));
+            let q = clamp(p / i.rect.zw * vec2<f32>(dims) - 0.5, vec2<f32>(0.0), vec2<f32>(dims - 1));
+            let a = vec2<i32>(floor(q));
+            let b = min(a + 1, dims - 1);
+            let f = fract(q);
+            let soft = mix(mix(textureLoad(atlas, a, 0), textureLoad(atlas, vec2(b.x, a.y), 0), f.x),
+                           mix(textureLoad(atlas, vec2(a.x, b.y), 0), textureLoad(atlas, b, 0), f.x), f.y);
+            color = mix(color, soft, i.fill.r);
+        }
         return color * i.fill.a * clip_alpha_stops(screen, i.clip, i.fade, g.flags.zw) * hole_alpha(screen, i.radii);
     }
     let kind = fragment_kind(i);

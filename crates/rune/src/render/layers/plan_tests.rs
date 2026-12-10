@@ -123,6 +123,7 @@ fn plan_of(scene: &[Spec], held: &[Held]) -> Vec<Layer> {
             begin: begin[index], end: end[index], parent: spec.parent,
             edges: spec.edges, vis: spec.vis, clip: spec.clip, limit: NO_CLIP,
             fade: [0, 0, 0, spec.fade], opacity: spec.opacity, blend: spec.blend, blur: spec.blur,
+            frost: [0.0; 2],
             shader: None, support: 0.0, cache: spec.cache, cached_hit: false, planned: planned[index], turn: spec.turn,
             free: spec.turn.is_some(), frame: spec.edges, hole: spec.hole,
         }
@@ -206,7 +207,7 @@ impl OldHeld {
 
 impl From<&OldHeld> for Held {
     fn from(h: &OldHeld) -> Self {
-        Self { size: h.size, bytes: h.bytes(), cache: h.cache, last_used: h.last_used, content: h.content }
+        Self { size: h.size, bytes: h.bytes(), frost_bytes: 0, cache: h.cache, last_used: h.last_used, content: h.content }
     }
 }
 

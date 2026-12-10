@@ -574,6 +574,15 @@ impl El {
         self.bind_live(crate::live::Bound::new(value, crate::live::Property::Blur));
         self
     }
+
+    /// Retain the subtree like [`Self::cache`] and crossfade its sharp raster to a soft,
+    /// six-point frost. Progress is clamped to 0…1 and never changes the source cache key.
+    /// Zero, Reduce Transparency and devices without layer filtering draw sharp.
+    pub fn live_cache_frost(mut self, progress: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.bind_live(crate::live::Bound::new(progress, crate::live::Property::CacheFrost));
+        self.cache()
+    }
+
     /// Bind an additive parent-space offset in points. Descendants and hit tests follow it.
     pub fn live_offset(mut self, value: impl Into<crate::live::Binding<[f32; 2]>>) -> Self {
         self.bind_live(crate::live::Bound::new(value, crate::live::Property::Offset)); self

@@ -670,7 +670,7 @@ enum MiddleStep { Done(usize), Most, Unsafe }
 /// Pointwise `Kind::Layer` check (no blur, rotation, or custom element shader; `params[3]` is
 /// `0.0` plain or `1.0` `El::cache`).
 fn layer_is_in_place(inst: &Instance) -> bool {
-    inst.params[2].is_finite() && inst.params[2] <= 0.0 && inst.border[1] == 0.0 && (inst.params[3] == 0.0 || inst.params[3] == 1.0)
+    inst.fill[0] == 0.0 && inst.params[2].is_finite() && inst.params[2] <= 0.0 && inst.border[1] == 0.0 && (inst.params[3] == 0.0 || inst.params[3] == 1.0)
 }
 
 /// Validates open `Kind::Layer` scopes in `prefix` and returns their intersected clip, or `None`

@@ -1,5 +1,8 @@
 //! Separable premultiplied Gaussian. Wider kernels use continuously scaled intermediate
 //! resolution; the final reconstruction returns to the layer so composite bindings stay stable.
+mod frost;
+pub(in crate::render) use frost::Frost;
+
 use bytemuck::{Pod, Zeroable};
 
 use super::instance::shader_consts;

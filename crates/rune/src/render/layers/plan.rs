@@ -24,6 +24,8 @@ pub(super) struct Layer {
     pub(super) opacity: f32,
     pub(super) blend: Blend,
     pub(super) blur: f32,
+    /// Composite progress and the full-strength filter sigma in source pixels.
+    pub(super) frost: [f32; 2],
     pub(super) shader: Option<usize>,
     pub(super) support: f32,
     /// The node and signature `El::cache` asked to keep it under.
@@ -86,6 +88,7 @@ impl Disposition {
 pub(super) struct Held {
     pub(super) size: [u32; 2],
     pub(super) bytes: u64,
+    pub(super) frost_bytes: u64,
     pub(super) cache: Option<(u64, u64)>,
     pub(super) last_used: u64,
     pub(super) content: [f32; 2],
@@ -94,7 +97,7 @@ pub(super) struct Held {
 impl Held {
     /// What a target of `size` costs, and holds, before anything draws into it.
     fn new(size: [u32; 2], bpp: u64) -> Self {
-        Self { size, bytes: u64::from(size[0]) * u64::from(size[1]) * bpp, cache: None, last_used: 0, content: [0.0; 2] }
+        Self { size, frost_bytes: 0, bytes: u64::from(size[0]) * u64::from(size[1]) * bpp, cache: None, last_used: 0, content: [0.0; 2] }
     }
 }
 
@@ -428,7 +431,10 @@ impl Planner {
             if rect[2] == 0.0 || rect[3] == 0.0 || !isolate || layer.planned != Planned::Inline { continue; }
             let Some(cache) = layer.cache else { continue };
             let Some(at) = self.kept.position(pools, |t| t.cache == Some(cache)) else { continue };
-            let bytes = self.kept.held(at, pools).bytes;
+            let held = self.kept.held(at, pools);
+            let frost = if layer.frost[0] > 0.0 { layer_blur::Frost::storage(held.content.map(|n| n as u32)) }
+                else if layer.frost[1] > 0.0 { held.frost_bytes } else { 0 };
+            let bytes = held.bytes - held.frost_bytes + frost;
             let over = active + bytes > budget;
             // A cache with contents keeps its place under the budget: it can't be made again cheaply.
             if over && layer.begin + 1 < layer.end { continue; }
@@ -460,7 +466,8 @@ impl Planner {
             let mut cache = None;
             if let Some((node, sig)) = layer.cache {
                 let previous = self.kept.position(pools, |t| t.cache.is_some_and(|(n, _)| n == node));
-                let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp;
+                let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp
+                    + if layer.frost[0] > 0.0 { layer_blur::Frost::storage(bucket) } else { 0 };
                 if bucket[0] <= max_dim && bucket[1] <= max_dim && active + needed <= budget {
                     active += needed;
                     cache = Some((node, sig));
@@ -488,7 +495,7 @@ impl Planner {
             // clipped pane's video in the window's own pass, where its own layer can show it.
             let scissor_clip = is_scissor_clip(layer.clip, layer.fade);
             if cache.is_none() && layer.shader.is_none() && layer.opacity == 1.0 && layer.blend == Blend::SourceOver && !additive_parent
-                && layer.blur == 0.0 && layer.fade[3] == 0 && scissor_clip
+                && layer.blur == 0.0 && layer.frost[0] == 0.0 && layer.fade[3] == 0 && scissor_clip
                 && layer.turn.is_none() && layer.hole[3] == 0.0 {
                 self.dispositions[index] = Disposition::Inline;
                 continue;

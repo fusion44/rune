@@ -79,7 +79,13 @@ impl Renderer {
         let mut first = true;
         for (index, l) in self.layers.plan.iter().enumerate().rev() {
             let disposition = self.layers.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
-            if !matches!(disposition, Disposition::Render { .. }) { continue; }
+            if !matches!(disposition, Disposition::Render { .. }) {
+                if let Some(f) = self.layers.targets[index].as_ref().and_then(|t| t.frost.as_ref())
+                    && l.frost[0] > 0.0 && f.dirty() {
+                    f.encode(encoder, self.layers.blur.as_ref().unwrap());
+                }
+                continue;
+            }
             let Some(target) = &self.layers.targets[index] else { continue };
             let rect = disposition.rect();
             let draw_view = target.shader.as_ref().filter(|s| s.active()).map_or(&target.view, |s| &s.view);
@@ -105,6 +111,9 @@ impl Renderer {
             }
             if let Some(blur) = &target.blur {
                 self.layers.blur.as_ref().unwrap().encode(encoder, blur, &target.view);
+            }
+            if l.frost[0] > 0.0 && let Some(f) = &target.frost {
+                f.encode(encoder, self.layers.blur.as_ref().unwrap());
             }
         }
     }

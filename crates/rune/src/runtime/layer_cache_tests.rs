@@ -3,6 +3,54 @@ use super::tests::{near, pixels, rgba};
 use crate::{Color, Cx, El, Env, Live, Runtime, el};
 
 #[test]
+fn retained_frost_reuses_sharp_and_soft_rasters_and_invalidates_them_together() {
+    type State = (Live<f32>, bool);
+    fn view((progress, red): &State, _: &mut Cx<State>) -> El {
+        let ink = if *red { Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } } else { Color::WHITE };
+        el().size(64.0, 32.0).fill(Color::BLACK).live_cache_frost(progress)
+            .child(el().absolute(0.0, 0.0).size(32.0, 32.0).fill(ink))
+    }
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let dst = Offscreen::new(&gpu.device, 64, 32);
+    let mut ren = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let progress = Live::new(0.0);
+    let mut rt = Runtime::new((progress.clone(), false), view, (64.0, 32.0), Env { scale: 1.0, system_dark: true });
+    let mut draw = |rt: &mut Runtime<State>, amount| {
+        progress.set(amount);
+        rt.frame(1.0 / 120.0);
+        ren.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 32));
+        let stats = ren.layer_stats();
+        let px = pixels(&gpu, &ren, &dst);
+        let line = (16 * 64 + 34) * 4;
+        let sample: [u8; 4] = px[line..line + 4].try_into().unwrap();
+        (stats, sample)
+    };
+    let (sharp, black) = draw(&mut rt, 0.0);
+    assert_eq!(sharp.extra_passes, 1); // only the source
+    assert_eq!(black, [0, 0, 0, 255]);
+    let (warm, half) = draw(&mut rt, 0.5);
+    assert_eq!(warm.extra_passes, 3); // reduced prefilter + horizontal + vertical, no recapture
+    // The raster includes the paint's anti-aliased fringe outside the element's layout rect.
+    let [_, _, w, h] = rt.instances[0].rect;
+    let quarter = |v: f32| u64::from((v as u32).div_ceil(4));
+    assert_eq!(warm.bytes - sharp.bytes, quarter(w) * quarter(h) * 8 * 2);
+    let (hit, full) = draw(&mut rt, 1.0);
+    assert_eq!(hit.extra_passes, 0);
+    assert_eq!(hit.allocations, warm.allocations);
+    assert!(full[0] > half[0] && half[0] > 0);
+    assert_eq!(draw(&mut rt, 0.0).1, black);
+    let (again, returned) = draw(&mut rt, 0.5);
+    assert_eq!((again.extra_passes, returned), (0, half));
+    rt.update(|s, tx| { s.1 = true; tx.instant(); });
+    let (changed, red) = draw(&mut rt, 1.0);
+    assert_eq!(changed.extra_passes, 4);
+    assert!(red[0] > 0 && red[1] == 0 && red[2] == 0, "stale white frost: {red:?}");
+    rt.set_system_reduced_transparency(true);
+    let (reduced, plain) = draw(&mut rt, 1.0);
+    assert_eq!((reduced.extra_passes, reduced.bytes, plain), (0, sharp.bytes, black));
+}
+
+#[test]
 fn cache_matches_uncached_at_rest_and_skips_rerasterize_on_ancestor_live_offset() {
     type State = (bool, Live<[f32; 2]>);
     fn crisp_view(s: &State, _: &mut Cx<State>) -> El {

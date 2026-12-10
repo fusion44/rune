@@ -114,7 +114,7 @@ impl Layers {
     pub(super) fn in_place(&self) -> bool {
         self.plan.iter().enumerate().all(|(i, l)| match self.planner.dispositions.get(i) {
             Some(Disposition::Inline | Disposition::Skip) | None => true,
-            Some(Disposition::Render { .. } | Disposition::Cached { .. }) => l.turn.is_none() && !l.free && l.blur == 0.0,
+            Some(Disposition::Render { .. } | Disposition::Cached { .. }) => l.turn.is_none() && !l.free && l.blur == 0.0 && l.frost[0] == 0.0,
         })
     }
 
@@ -191,6 +191,7 @@ impl Layers {
         for t in targets {
             if let Some(blur) = t.blur.as_mut() { blur.forget_uniforms(); }
             if let Some(shader) = t.shader.as_mut() { shader.forget_uniforms(); }
+            if let Some(frost) = &mut t.frost { frost.invalidate(); }
         }
     }
 }
@@ -237,6 +238,7 @@ pub(super) struct Target {
     pub glyphs: Vec<wgpu::BindGroup>,
     image_generation: u64,
     blur: Option<layer_blur::Scratch>,
+    frost: Option<Box<layer_blur::Frost>>,
     shader: Option<element_shader::Scratch>,
     /// The node and signature of the cached content, if this target is kept.
     cache: Option<(u64, u64)>,
@@ -255,6 +257,7 @@ impl Describe for Target {
         Held {
             size: [self.texture.width(), self.texture.height()],
             bytes: Renderer::target_bytes(self),
+            frost_bytes: self.frost.as_ref().map_or(0, |f| f.bytes()),
             cache: self.cache,
             last_used: self.last_used,
             content: self.content_size,
@@ -297,6 +300,7 @@ impl Renderer {
         if let Some(blur) = &t.blur {
             bytes += blur.bytes();
         }
+        if let Some(frost) = &t.frost { bytes += frost.bytes(); }
         if let Some(shader) = &t.shader {
             bytes += shader.bytes();
         }
@@ -483,6 +487,9 @@ impl Renderer {
                     + usize::from(t.shader.as_ref().is_some_and(element_shader::Scratch::active))
                     + t.blur.as_ref().map_or(0, layer_blur::Scratch::passes);
             }
+            if self.layers.plan[index].frost[0] > 0.0 && t.frost.as_ref().is_some_and(|f| f.dirty()) {
+                stats.extra_passes += 3;
+            }
         }
         for t in &self.layers.retained {
             stats.targets += 1;
@@ -562,6 +569,7 @@ impl Renderer {
                         opacity,
                         blend: if i.params[0] == 1.0 { Blend::PlusLighter } else { Blend::SourceOver },
                         blur,
+                        frost: [i.fill[0].clamp(0.0, 1.0), layer_blur::sigma(i.fill[1])],
                         shader,
                         support: parent.map_or(0.0, |p| self.layers.plan[p].support) + (3.0 * blur).ceil(),
                         cache,
@@ -648,7 +656,7 @@ impl Renderer {
             let t = self.layers.targets[index].as_ref().unwrap();
             let parent_identity = parent.map(|p| self.layers.targets[p].as_ref().unwrap().identity);
             if t.composite_parent == parent_identity { continue; }
-            let composite = Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), &self.atlas, &t.texture,
+            let composite = Self::bind_group(device, &self.bind_layout, &self.globals, self.uber.outlines(), t.frost.as_ref().map_or(&self.atlas, |f| &f.output), &t.texture,
                 parent.map(|p| &self.layers.targets[p].as_ref().unwrap().projection));
             let t = self.layers.targets[index].as_mut().unwrap();
             t.composite = composite;
@@ -668,6 +676,7 @@ impl Renderer {
         let pending_cache = self.layers.plan.iter().enumerate().any(|(i, _)| {
             matches!(self.layers.planner.dispositions.get(i), Some(Disposition::Render { cache: Some(_), .. }))
                 && self.layers.targets.get(i).is_some_and(Option::is_some)
+                || self.layers.plan[i].frost[0] > 0.0 && self.layers.targets[i].as_ref().and_then(|t| t.frost.as_ref()).is_some_and(|f| f.dirty())
         });
         self.layers.cache_render_pending.store(pending_cache, std::sync::atomic::Ordering::Relaxed);
         self.refresh_layer_bindings(device);
@@ -728,7 +737,7 @@ impl Renderer {
         self.layers.allocations += 1;
         Target { texture, view, projection,
             identity: self.layers.allocations, composite_parent: None,
-            quad: Self::instance_buffer(device, 1), base, composite, images: Vec::new(), glyphs: Vec::new(), image_generation: u64::MAX, blur: None, shader: None,
+            quad: Self::instance_buffer(device, 1), base, composite, images: Vec::new(), glyphs: Vec::new(), image_generation: u64::MAX, frost: None, blur: None, shader: None,
             cache: None, last_used: 0, content_size: [0.0; 2], binding: self.layers.bindings,
             #[cfg(test)]
             outline_rows: self.uber.outlines().map_or(0, wgpu::Texture::height) }
@@ -752,6 +761,7 @@ impl Renderer {
                     // scope, not to the pass that filled its texture.
                     if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
                     quad.fade = l.fade;
+                    quad.fill[0] = l.frost[0];
                     if (t.content_size[0] - rect[2]).abs() > 0.5 || (t.content_size[1] - rect[3]).abs() > 0.5 {
                         quad.uv = [0.0, 0.0, t.content_size[0], t.content_size[1]];
                     }
@@ -789,9 +799,26 @@ impl Renderer {
                         opacity: l.opacity, blend: l.blend, ..Default::default() });
                     if let Some((angle, pivot)) = l.turn { quad = quad.turned(angle, pivot); }
                     quad.fade = l.fade;
+                    quad.fill[0] = l.frost[0];
                     quad.radii = l.hole;
                     staging.write_buffer(&t.quad, 0, bytemuck::bytes_of(&quad));
                 }
+            }
+            if let Some(t) = &mut self.layers.targets[index] {
+                if l.frost[1] == 0.0 {
+                    if t.frost.take().is_some() { t.composite_parent = Some(0); }
+                } else if l.frost[0] > 0.0 {
+                    let size = t.content_size.map(|n| n as u32);
+                    let additive = l.blend == Blend::PlusLighter;
+                    if t.frost.as_ref().is_none_or(|f| !f.matches(size, l.frost[1], additive)) {
+                        let pipe = self.layers.blur.as_ref().expect("prepared frost filter");
+                        t.frost = Some(Box::new(layer_blur::Frost::new(device, pipe, &t.view, size, l.frost[1], additive)));
+                        self.layers.allocations += 2;
+                        t.composite_parent = Some(0);
+                    }
+                }
+                if matches!(self.layers.planner.dispositions[index], Disposition::Render { .. })
+                    && let Some(f) = &mut t.frost { f.invalidate(); }
             }
             #[cfg(test)]
             self.layers.watch_peak();
@@ -837,7 +864,7 @@ impl Renderer {
         let shown = || self.layers.plan.iter().enumerate().filter(|(_, l)| l.planned != Planned::Hidden);
         let isolation = shown().any(|(index, _)| self.isolates(index));
         let plus_lighter = shown().any(|(_, l)| l.blend == Blend::PlusLighter);
-        let blur = shown().any(|(_, l)| l.blur > 0.0);
+        let blur = shown().any(|(_, l)| l.blur > 0.0 || l.frost[0] > 0.0);
         if !isolation && !plus_lighter && !blur && !self.breakers.checking() { return false; }
         self.check_features(device, |feature| match feature {
             breaker::Feature::Isolation => isolation,
@@ -848,7 +875,7 @@ impl Renderer {
         let (isolate, add, blur) = (working(breaker::Feature::Isolation), working(breaker::Feature::PlusLighter), working(breaker::Feature::LayerBlur));
         for l in &mut self.layers.plan {
             if !add { l.blend = Blend::SourceOver; }
-            if !blur { l.blur = 0.0; }
+            if !blur { l.blur = 0.0; l.frost = [0.0; 2]; }
             if !isolate { l.shader = None; }
         }
         isolate
@@ -859,7 +886,7 @@ impl Renderer {
         let l = &self.layers.plan[index];
         let additive_parent = l.parent.is_some_and(|p| self.layers.plan[p].blend == Blend::PlusLighter);
         spec_isolates(
-            l.cache.is_some(),
+            l.cache.is_some() || l.frost[0] > 0.0,
             l.shader.is_some(),
             l.opacity,
             l.blend,
@@ -886,7 +913,10 @@ impl Renderer {
     /// Drops the layer blur's pipelines and every target's blur scratch (`breaker`).
     pub(super) fn drop_layer_blur(&mut self) {
         self.layers.blur = None;
-        for t in self.layers.targets.iter_mut().flatten().chain(&mut self.layers.retained).chain(&mut self.layers.spare) { t.blur = None; }
+        for t in self.layers.targets.iter_mut().flatten().chain(&mut self.layers.retained).chain(&mut self.layers.spare) {
+            t.blur = None;
+            if t.frost.take().is_some() { t.composite_parent = Some(0); }
+        }
     }
 
     pub(super) fn add_layer_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
@@ -1022,9 +1052,9 @@ pub(super) fn needed_layer_features(instances: &[Instance]) -> (bool, bool, bool
                     let hole = if cache { [0.0; 4] } else { i.radii };
                     let blend = if additive { Blend::PlusLighter } else { Blend::SourceOver };
                     plus_lighter |= additive;
-                    blur |= sigma > 0.0;
+                    blur |= sigma > 0.0 || i.fill[0] > 0.0;
                     isolation |= spec_isolates(
-                        cache,
+                        cache || i.fill[0] > 0.0,
                         shader,
                         opacity,
                         blend,

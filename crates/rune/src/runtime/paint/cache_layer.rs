@@ -150,6 +150,12 @@ impl NodeCache {
 }
 
 impl RuntimeCore {
+    pub(in crate::runtime) fn cache_frost(&self, node: &Node) -> Option<f32> {
+        if node.vis_flags.cache() && !self.host.system_reduced_transparency {
+            self.scene.get(node.id, P_CACHE_FROST).map(|v| v.clamp(0.0, 1.0))
+        } else { None }
+    }
+
     pub(in crate::runtime) fn prepare_cache_layers(&mut self, sel_ranges: &[(usize, usize, usize)], mark_ranges: &[(usize, usize, usize)]) -> u64 {
         let (s, n_nodes) = (self.env.scale, self.tree.nodes.len());
         self.paint.cache_live_scratch.clear();
@@ -213,7 +219,7 @@ impl RuntimeCore {
             for i in (0..n_nodes).rev() {
                 if !self.paint.cache_inside_scratch[i] { continue; }
                 let n = &self.tree.nodes[i];
-                let live = store.is_node_animating(n.id)
+                let live = store.is_node_animating_except(n.id, P_CACHE_FROST)
                     // Sticky and anchored descendants move within a raster without motion tracks.
                     || self.sticky_of(i).is_some()
                     || n.above.is_some()
@@ -267,7 +273,7 @@ impl RuntimeCore {
                     || self.edit.caret_blink.is_target_node(n.id)
                     || n.text.as_ref().is_some_and(|t| t.cold.advance_in.is_some());
                 let check = n.text.as_ref().is_some_and(|t| t.cold.live.is_some())
-                    || n.live.iter().any(|b| !n.vis_flags.cache() || !matches!(b.property, crate::live::Property::Offset | crate::live::Property::Scale));
+                    || n.live.iter().any(|b| !n.vis_flags.cache() || !matches!(b.property, crate::live::Property::Offset | crate::live::Property::Scale | crate::live::Property::CacheFrost));
                 self.paint.cache_live_scratch[i] |= live;
                 self.paint.cache_check_scratch[i] |= check;
                 // Hover, press and link paint land without a commit (an instant track or a

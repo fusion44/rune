@@ -420,6 +420,11 @@ impl timer_wake::FrameState {
                         |b| f32::decode(b).clamp(0.0, 1.0), op,
                         |cur, to| cur.is_some_and(|c| to < c),
                     ),
+                    Property::CacheFrost => apply(
+                        scene, node.id, P_CACHE_FROST, enter, leave,
+                        |b| f32::decode(b).clamp(0.0, 1.0), op,
+                        |cur, to| cur.is_some_and(|c| to < c),
+                    ),
                     Property::Blur => apply(
                         scene, node.id, prop::BLUR, enter, leave,
                         |b| f32::decode(b).max(0.0), op,

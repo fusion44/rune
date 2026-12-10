@@ -26,6 +26,7 @@ impl Default for ElementInfo {
             opacity: 1.0,
             layer_opacity: 1.0,
             scale: 1.0,
+            cache_frost: 0.0,
             blur: 0.0,
             backdrop_blur: 0.0,
             radius: 0.0,

@@ -474,7 +474,9 @@ impl RuntimeCore {
             (false, false)
         };
         let shader_isolate = own_shader.is_some() && effective_opacity > 0.001 && w > 0.0 && h > 0.0;
-        *isolate |= open_cache || rounded_isolate || shader_isolate;
+        let frost = self.cache_frost(n);
+        let frosting = frost.is_some_and(|v| v > 0.0);
+        *isolate |= open_cache || frosting || rounded_isolate || shader_isolate;
         // A soft clip fades each primitive on its own, so where one paints over another (an
         // image over its placeholder fill, a label over its bubble) the one beneath shows
         // through the fade, and the stack brightens or darkens towards the edge. A stack that
@@ -491,7 +493,7 @@ impl RuntimeCore {
         // of this element's own opacity-only layer (and ahead of its own fill, border and shadows),
         // matching `El::backdrop_blur`: self-fades keep seeing the real backdrop, while fading
         // ancestors still isolate as Backdrop Roots.
-        let own_layer_is_non_opacity = p.blur > 0.0 || dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || shader_isolate;
+        let own_layer_is_non_opacity = frosting || p.blur > 0.0 || dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || shader_isolate;
         let mut effect_emitted = false;
         if !own_layer_is_non_opacity
             && let Some(effect) = n.vis.effect
@@ -524,6 +526,11 @@ impl RuntimeCore {
                 crate::render::LayerSpec { opacity: paint_own * pinh.paint_opacity,
                     blend: if dissolve { crate::render::Blend::PlusLighter } else { crate::render::Blend::SourceOver },
                     blur: p.blur * sc * s, clip_radius: 0.0 });
+            // The layer marker's unused red/green lanes describe the composite, not the raster.
+            if let Some(frost) = frost {
+                marker.fill[0] = frost;
+                marker.fill[1] = 6.0 * sc * s;
+            }
             marker.fade = crate::render::pack_fade(*fade, *fade_origin, *clip);
             if let Some((_, radii)) = *rounded { marker.round_clip_corners(radii); }
             if shader_isolate && let Some(shader) = own_shader.as_ref() {
@@ -562,7 +569,7 @@ impl RuntimeCore {
                 loop_vis,
                 blocked_layer: open_cache || in_cache || pinh.in_cache() || pinh.skip_paint()
                     || pinh.turn != 0 || own_turn.is_some() || p.blur > 0.0 || dissolve
-                    || additive_parent || shader_isolate || is_flight,
+                    || additive_parent || shader_isolate || frosting || is_flight,
             });
             // Clip the completed layer, never its inputs (including off-wall blur taps).
             *clip = NO_CLIP; *fade = [0.0; 4]; *fade_origin = NO_CLIP; *rounded = None;
