@@ -449,6 +449,7 @@ pub(in crate::overlay) struct OverlayCore {
     pub(in crate::overlay) after_hidden: after_hidden::AfterHiddenState,
     /// In-flight one-shot `Tx::after_presented` / `OverlayHandle::after_presented` batches.
     pub(in crate::overlay) after_presented: crate::frame::after_presented::AfterPresentedTracker,
+    pub(in crate::overlay) observed_presents: after_presented::ObservedPresents,
     /// In-flight non-blocking `OverlayHandle::activation_token` requests.
     pub(in crate::overlay) activation_tokens: requests::ActivationTokens,
     /// Wayland layer-shell outside-press catcher namespace from `ConfiguredOverlay::outside`.
@@ -605,6 +606,7 @@ impl OverlayCore {
             key_hold: keys::KeyHold::default(),
             after_hidden: after_hidden::AfterHiddenState::default(),
             after_presented: crate::frame::after_presented::AfterPresentedTracker::default(),
+            observed_presents: Default::default(),
             activation_tokens: requests::ActivationTokens::default(),
             outside_namespace: None,
             outside_all_outputs: false,

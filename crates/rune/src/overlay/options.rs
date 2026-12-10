@@ -232,6 +232,9 @@ pub enum WaylandSurface {
     SessionLock,
 }
 
+pub(super) type LayerFeedback = fn(u64, Option<crate::PresentedOutcome>);
+pub(super) type LayerObserver<T> = (fn(&T) -> Option<u64>, LayerFeedback);
+
 /// Keeps existing exhaustive `OverlaySpec` literals source compatible.
 pub struct ConfiguredOverlay<T: 'static> {
     pub spec: OverlaySpec<T>,
@@ -240,6 +243,7 @@ pub struct ConfiguredOverlay<T: 'static> {
     pub on_created: Option<Box<dyn FnMut(OverlayCreated)>>,
     pub(crate) on_availability: Option<fn(&mut T, crate::Availability, &mut crate::Tx)>,
     pub(crate) poll: Option<fn(&mut T, f64, &mut crate::Tx) -> bool>,
+    pub(super) layer_observer: Option<LayerObserver<T>>,
     pub(crate) compositor: Option<Box<dyn crate::compose::Compositor<T>>>,
     pub(crate) setup: Option<fn(&mut T, crate::Waker)>,
     pub(crate) runtime: crate::app::RuntimeConfig<T>,

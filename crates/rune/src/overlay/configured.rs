@@ -133,6 +133,22 @@ impl<T: 'static> ConfiguredOverlay<T> {
     /// overlay's. Use `Tx::wake_after` for the next timed update; deadlines also run while hidden,
     /// like the window host, without drawing.
     pub fn poll(mut self, f: fn(&mut T, f64, &mut crate::Tx) -> bool) -> Self { self.poll = Some(f); self }
+    /// Passively sample real GPU submissions on a visible Wayland layer surface. `tag` sees the
+    /// rendered state; return a token to observe this commit, or `None` to request no feedback.
+    /// This does not schedule frames, bypass identical-frame skipping, or invalidate the view.
+    /// Both functions run on the UI thread; neither should block. No calls on other hosts.
+    ///
+    /// `resolved` receives the original token and raw per-commit outcome. `Some(Discarded)`
+    /// includes compositor supersession (not necessarily a hardware drop); unlike
+    /// `after_presented`, observations never migrate to later commits. `Some(Presented(None))`
+    /// confirms presentation without a scanout timestamp, including the `wl_surface.frame`
+    /// fallback. `None` means unavailable feedback (including teardown or bounded queue eviction).
+    pub fn observe_layer_presents(
+        mut self, tag: fn(&T) -> Option<u64>, resolved: fn(u64, Option<crate::PresentedOutcome>),
+    ) -> Self {
+        self.layer_observer = Some((tag, resolved));
+        self
+    }
     /// Draw every rendered overlay frame, including hidden prewarm frames, through this
     /// compositor. `Frame::draw_ui` keeps the overlay's transparent clear. Runtime-only
     /// hidden timer updates do not render or call the compositor.
@@ -569,6 +585,7 @@ impl<T: 'static> OverlaySpec<T> {
     pub fn options(self, options: OverlayOptions) -> ConfiguredOverlay<T> {
         ConfiguredOverlay {
             spec: self, options, on_key: None, on_created: None, on_availability: None, poll: None, compositor: None,
+            layer_observer: None,
             setup: None, runtime: crate::app::RuntimeConfig::default(), font_smoothing: None, wheel_glide: None,
             wheel_curve: None, wheel_line: None, trackpad_momentum: None, in_window_popup_menus: None, macos_level: None,
             macos_color_space: crate::MacColorSpace::Srgb, window_backdrop: crate::WindowBackdrop::None,

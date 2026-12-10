@@ -33,6 +33,8 @@ pub(super) trait OverlayApp {
     fn rt_mut(&mut self) -> &mut RuntimeCore;
     fn with_driver(&mut self, f: &mut dyn FnMut(&mut RuntimeCore, &mut dyn AppDriver));
     fn has_poll(&self) -> bool;
+    #[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    fn sample_layer_present(&self) -> Option<(u64, super::options::LayerFeedback)>;
     fn run_setup(&mut self, waker: Waker);
     /// Runs the configured `on_availability` callback, returning whether one was installed.
     fn notify_availability(&mut self, availability: super::Availability) -> bool;
@@ -168,11 +170,13 @@ impl<T: 'static> Drop for AfterHiddenSlot<T> {
 /// closes the shared queue on drop.
 pub(super) struct AfterPresentedSlot<T: 'static> {
     shared: Arc<Shared<T>>,
+    #[cfg_attr(not(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))), allow(dead_code))]
+    observer: Option<super::options::LayerObserver<T>>,
 }
 
 impl<T: 'static> AfterPresentedSlot<T> {
-    pub(super) fn new(shared: Arc<Shared<T>>) -> Self {
-        Self { shared }
+    pub(super) fn new(shared: Arc<Shared<T>>, observer: Option<super::options::LayerObserver<T>>) -> Self {
+        Self { shared, observer }
     }
 
     fn enqueue_all(rt: &mut RuntimeCore, callbacks: Vec<super::requests::AfterPresented<T>>) -> bool {
@@ -242,6 +246,12 @@ impl<T: 'static> OverlayApp for TypedOverlayApp<T> {
     }
 
     fn has_poll(&self) -> bool { self.rt.poll.is_some() }
+
+    #[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    fn sample_layer_present(&self) -> Option<(u64, super::options::LayerFeedback)> {
+        let (tag, resolved) = self.after_presented_slot.observer?;
+        Some((tag(&self.rt.state)?, resolved))
+    }
 
     fn run_setup(&mut self, waker: Waker) {
         if let Some(setup) = self.setup.take() {
@@ -446,6 +456,7 @@ fn build_parts<T: 'static>(
     }
     let ConfiguredOverlay {
         spec, options, on_key, on_created, on_availability, poll, compositor, setup, mut runtime, font_smoothing,
+        layer_observer,
         wheel_glide, wheel_curve, wheel_line, trackpad_momentum, in_window_popup_menus, macos_level, macos_color_space, window_backdrop, frame_latency, wide_color, vsync, keyboard_dispatch, pointer_dispatch,
         on_materials, animate_reveal, release_after, renderer, sizing, min_size, max_size,
         outside_namespace, outside_all_outputs, outside_layer, on_outside_press, wayland_layer, wayland_surface,
@@ -518,7 +529,7 @@ fn build_parts<T: 'static>(
     core.outside_layer = outside_layer;
     core.wayland_surface = wayland_surface;
     let after_hidden_slot = AfterHiddenSlot::new(shared.clone());
-    let after_presented_slot = AfterPresentedSlot::new(shared.clone());
+    let after_presented_slot = AfterPresentedSlot::new(shared.clone(), layer_observer);
     let typed = TypedOverlayApp { rt, compositor, setup, on_availability, on_outside_press, shared, after_hidden_slot, after_presented_slot };
     (core, typed, inherited)
 }

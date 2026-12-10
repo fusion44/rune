@@ -401,8 +401,13 @@ pub(in crate::overlay) fn submit_and_present(overlay: &mut OverlayFrame<'_>, pre
         overlay.core.record_overlay_presented(overlay.app, after_presented_ids, None);
         return crate::time::now();
     }
+    // Sample only after deciding to present; this path cannot turn a skipped frame into a draw.
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-    let want_present_feedback = !after_presented_ids.is_empty()
+    let observation = if !overlay.prewarm && matches!(&live.backing, Backing::Layer(_)) {
+        overlay.app.sample_layer_present()
+    } else { None };
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    let want_present_feedback = observation.is_some() || !after_presented_ids.is_empty()
         || (!overlay.prewarm && overlay.core.after_presented.has_pending_wayland_presentation());
     #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
     let want_present_feedback = !after_presented_ids.is_empty();
@@ -421,6 +426,9 @@ pub(in crate::overlay) fn submit_and_present(overlay: &mut OverlayFrame<'_>, pre
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     if let Backing::Layer(layer) = &mut live.backing {
         layer.note_presented();
+        if let Some(observation) = observation {
+            overlay.core.observed_presents.record(after_presented_wait, observation);
+        }
     }
     #[cfg(target_os = "windows")]
     live.slot.presented();

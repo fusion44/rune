@@ -15,6 +15,38 @@ use crate::PresentedOutcome;
 use crate::frame::after_presented::WaitKind;
 use crate::window::DriverBridge;
 
+/// Passive observations match the single commit they were armed on, never a later commit
+/// that superseded it. Empty overlays allocate nothing. Delivery runs no app update.
+#[derive(Default)]
+pub(super) struct ObservedPresents(
+    std::collections::VecDeque<(WaitKind, u64, super::options::LayerFeedback)>,
+);
+
+impl ObservedPresents {
+    #[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    pub(super) fn record(&mut self, wait: Option<WaitKind>, (tag, done): (u64, super::options::LayerFeedback)) {
+        let Some(wait) = wait else { return done(tag, None) };
+        if self.0.len() == crate::frame::after_presented::MAX_PENDING
+            && let Some((_, tag, done)) = self.0.pop_front()
+        {
+            done(tag, None);
+        }
+        self.0.push_back((wait, tag, done));
+    }
+
+    #[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    fn complete(&mut self, wait: WaitKind, outcome: PresentedOutcome) {
+        if let Some(i) = self.0.iter().position(|entry| entry.0 == wait) {
+            let (_, tag, done) = self.0.remove(i).unwrap();
+            done(tag, Some(outcome));
+        }
+    }
+
+    fn cancel(&mut self) {
+        for (_, tag, done) in self.0.drain(..) { done(tag, None); }
+    }
+}
+
 impl OverlayCore {
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     pub(super) fn has_live_wayland_present(&self) -> bool {
@@ -130,6 +162,9 @@ impl OverlayCore {
         app: &mut dyn OverlayApp,
         outcomes: &[(u64, PresentedOutcome)],
     ) {
+        for &(seq, outcome) in outcomes {
+            self.observed_presents.complete(WaitKind::WaylandPresentation(seq), outcome);
+        }
         if outcomes.is_empty() || self.after_presented.is_empty() {
             return;
         }
@@ -150,7 +185,7 @@ impl OverlayCore {
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         {
             let mut outcomes = Vec::new();
-            let waiting = self.after_presented.has_in_flight_wayland_presentation();
+            let waiting = !self.observed_presents.0.is_empty() || self.after_presented.has_in_flight_wayland_presentation();
             if let Some(wp) = self.surface.live_mut().and_then(|l| l.wayland_present.as_mut())
                 && (waiting || wp.needs_wake_on_read())
             {
@@ -174,6 +209,9 @@ impl OverlayCore {
     /// arrived in `done_ids`.
     #[cfg(any(test, all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
     pub(super) fn on_layer_frames_done(&mut self, app: &mut dyn OverlayApp, done_ids: &[u64]) {
+        for &id in done_ids {
+            self.observed_presents.complete(WaitKind::WaylandFrame(id), PresentedOutcome::Presented(None));
+        }
         if done_ids.is_empty() || self.after_presented.is_empty() {
             return;
         }
@@ -189,6 +227,7 @@ impl OverlayCore {
     /// Reports `Discarded` for every in-flight or shown-pending `after_presented` callback when
     /// a shown overlay finishes hiding or loses its surface.
     pub(super) fn discard_after_presented_on_hide(&mut self, app: &mut dyn OverlayApp) {
+        self.observed_presents.cancel();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if let Some(wp) = self.surface.live_mut().and_then(|l| l.wayland_present.as_mut()) {
             wp.reset();
@@ -206,6 +245,7 @@ impl OverlayCore {
     /// Closes `OverlayHandle::after_presented` and reports `Discarded` for every unanswered
     /// callback (in-flight, pending, or still in the handle queue) before the host tears down.
     pub(super) fn close_after_presented(&mut self, app: &mut dyn OverlayApp) {
+        self.observed_presents.cancel();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         if let Some(wp) = self.surface.live_mut().and_then(|l| l.wayland_present.as_mut()) {
             wp.reset();

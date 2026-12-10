@@ -18,6 +18,8 @@ mod secondary_window;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
 mod wayland_display_queue;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+mod wayland_layer_present;
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
 mod wayland_window_geometry;
 
 #[cfg(target_os = "windows")]
@@ -85,6 +87,13 @@ fn main() {
             gui_only: true,
             skip_message: "wayland_display_queue: skipped (set RUNE_GUI_TESTS=1 with WAYLAND_DISPLAY)",
             run: wayland_display_queue::main,
+        },
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        Suite {
+            name: "wayland_layer_present",
+            gui_only: true,
+            skip_message: "wayland_layer_present: skipped (set RUNE_GUI_TESTS=1 on Sway or niri)",
+            run: wayland_layer_present::main,
         },
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         Suite {
