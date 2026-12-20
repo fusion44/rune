@@ -402,6 +402,11 @@ impl timer_wake::FrameState {
                         |b| f32::decode(b).max(0.0), op,
                         |cur, to| cur.is_some_and(|c| to < c),
                     ),
+                    Property::CacheFrost => apply(
+                        scene, node.id, P_CACHE_FROST, enter, leave, delay_lead,
+                        |b| f32::decode(b).clamp(0.0, 1.0), op,
+                        |cur, to| cur.is_some_and(|c| to < c),
+                    ),
                     Property::MotionBlur => apply(
                         scene, node.id, P_MOTION_BLUR, enter, leave, delay_lead,
                         |b| { let [x, y] = <[f32; 2]>::decode(b); rune_motion::Vec2::new(x, y) }, op,

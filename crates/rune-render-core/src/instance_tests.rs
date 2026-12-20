@@ -176,6 +176,12 @@ fn disjoint_fold_fails_closed_on_translucent_lcd_overlap_count_rounded_rot_and_n
         assert_eq!(marks.len(), list.len(), "{label}: marks alignment");
     };
 
+    let mut frost = base_scope;
+    frost.set_layer_frost(0.5, 6.0, false);
+    let leaves = [rect(10.0, 10.0, 16.0, 16.0), rect(60.0, 10.0, 16.0, 16.0)];
+    assert_stays_open("frost_single", frost, &leaves[..1]);
+    assert_stays_open("frost_disjoint", frost, &leaves);
+
     // 1. Translucent scope (`scope.fill[3] < 1.0`) stays isolated (0-LSB SDR quantization parity).
     let mut faded = base_scope;
     faded.fill[3] = 0.65;

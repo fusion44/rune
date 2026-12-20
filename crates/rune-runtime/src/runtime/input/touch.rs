@@ -336,6 +336,17 @@ impl RuntimeCore {
         let _ = self.step_touch_hold(HoldEvent::Cancel);
     }
 
+    /// Forget the contacts when the host cancels capture, without waiting for releases from
+    /// a surface that may already be gone. A touch pan must also let go without flinging.
+    pub(in crate::runtime) fn reset_touch_capture(&mut self) {
+        let scroll = self.pointer.touch.state.single().map(|finger| finger.mode.scroll());
+        self.pointer.touch.state = TouchState::Idle;
+        self.pointer.touch.down_telemetry = None;
+        if let Some(scroll) = scroll {
+            self.touch_scroll_end(scroll, 0.0);
+        }
+    }
+
     /// Cancels all active touchscreen contacts (`TouchState`, raw `on_touch` routes, and any
     /// active gesture arena) when an OS-level grab (window drag, resize, or system window menu)
     /// takes over and may swallow subsequent `TouchPhase::Ended` / `Cancelled` events.

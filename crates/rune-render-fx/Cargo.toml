@@ -13,6 +13,7 @@ default = ["media", "metal-backend", "metal-wgsl-compiler", "uber-shaders", "wgs
 alloc-sites = ["procwatch/alloc-sites", "rune-gpu/test-gpu-counters", "rune-render-core/alloc-sites"]
 frame-profile = ["rune-render-core/frame-profile"]
 gles = ["rune-render-core/gles"]
+retained-stack = ["gles", "rune-render-core/retained-stack"]
 media = ["rune-render-core/media"]
 metal-backend = ["rune-gpu/metal-backend", "rune-render-core/metal-backend"]
 direct-metal = ["metal-backend", "rune-render-core/direct-metal"]

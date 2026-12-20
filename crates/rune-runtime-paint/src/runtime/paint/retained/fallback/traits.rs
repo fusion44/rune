@@ -178,6 +178,7 @@ pub(in crate::runtime::paint::retained) fn can_skip_traits_for_close_memo(
 ) -> bool {
     if (memo_flags & (MEMO_FLAG_HAS_LIVE_3D | MEMO_FLAG_UNSCANNED)) != 0
         || spec.traits.first_unsupported().is_some()
+        || rt.tree.node_index.get(&vp_id).is_some_and(|&i| rt.tree.nodes[i].scroll_edges.stretch())
         || args.blur > 0.0
         || !args.blur.is_finite()
         || args.has_rounded_clip
@@ -203,6 +204,11 @@ pub(in crate::runtime::paint::retained) fn can_skip_traits_for_close_memo(
         && (rt.pointer.touch_scroll().is_some_and(|t| t.id() != vp_id)
             || rt.scroll.scrolls.keys().any(|&id| id != vp_id && rt.inner_scroller_active(id)))
     {
+        return false;
+    }
+    if rt.tree.nodes.iter().any(|n| {
+        n.id != vp_id && n.scroll_edges.stretch() && rt.inner_scroller_active(n.id)
+    }) {
         return false;
     }
     true
@@ -252,6 +258,9 @@ impl PaintRetainedFallbackTraitsCoreExt for RuntimeCore {
             let node = &self.tree.nodes[j];
             if j > root_idx && node.parent().is_none_or(|p| p < root_idx) {
                 break;
+            }
+            if j == root_idx && node.scroll_edges.stretch() {
+                pose_blocked = true;
             }
             let active_inner_scroller =
                 j > root_idx && node.scroll.is_some() && self.inner_scroller_active(node.id);

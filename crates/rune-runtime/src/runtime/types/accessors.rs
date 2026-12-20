@@ -368,6 +368,7 @@ impl Node {
                     && !matches!(
                         b.property,
                         crate::live::Property::Blur
+                            | crate::live::Property::CacheFrost
                             | crate::live::Property::MotionBlur
                             | crate::live::Property::MotionBlurAffine
                             | crate::live::Property::Trim

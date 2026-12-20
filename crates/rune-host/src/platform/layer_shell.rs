@@ -63,7 +63,8 @@ use keymap::{key_event, key_modifier_state, key_mods, read_keymap_fd, unmodified
 use keymap::feed_compose;
 
 #[doc(hidden)] pub enum Input {
-    Move(f32, f32), Leave, Cancel, Button(bool), Secondary(bool), ExtraButton(crate::PointerButton, bool),
+    Move(f32, f32), Leave, Button(bool), Secondary(bool), ExtraButton(crate::PointerButton, bool),
+    Touch(touch::Sample),
     Wheel(crate::input::host_events::WheelInput),
     Pinch { delta: f64, phase: crate::GesturePhase, cancelled: bool },
     Rotate { degrees: f32, phase: crate::GesturePhase, cancelled: bool },
@@ -152,9 +153,9 @@ impl CloseSyncState {
     #[doc(hidden)] pub capabilities: Option<wl_seat::Capability>,
     #[doc(hidden)] pub pointer: Option<WlPointer>,
     #[doc(hidden)] pub pointer_axis: pointer::State,
-    /// A finger on the surface acts as the primary button, so a tap is a click.
     #[doc(hidden)] pub touch: Option<WlTouch>,
-    #[doc(hidden)] pub finger: touch::State,
+    /// Active touchscreen contacts on this surface.
+    #[doc(hidden)] pub contacts: touch::State,
     /// `wp_cursor_shape_manager_v1` when the compositor has it, and its device for `pointer`.
     #[doc(hidden)] pub shapes: Option<WpCursorShapeManagerV1>,
     #[doc(hidden)] pub shape: Option<WpCursorShapeDeviceV1>,
@@ -172,6 +173,7 @@ impl CloseSyncState {
     #[doc(hidden)] pub repeat: repeat::State,
     #[doc(hidden)] pub text_input: Option<ZwpTextInputV3>,
     #[doc(hidden)] pub text_input_state: text_input_machine::State,
+    #[doc(hidden)] pub ime_holds_keys: bool,
     #[doc(hidden)] pub idle_inhibit: idle_inhibit_machine::State,
     #[doc(hidden)] pub idle_inhibitor: Option<ZwpIdleInhibitorV1>,
     #[doc(hidden)] pub shortcuts_inhibit: Arc<std::sync::Mutex<shortcuts_inhibit::ShortcutsInhibitorSlot>>,
@@ -416,7 +418,7 @@ impl State {
         }
         if !touch && let Some(t) = self.touch.take() {
             if t.version() >= 3 { t.release(); } else { destroy_proxy(&t); }
-            touch::step(&mut self.finger, touch::Event::Gone);
+            touch::step(&mut self.contacts, touch::Event::Cancel, |sample| self.input.push(Input::Touch(sample)));
             self.step_all_catcher_gestures(outside_machine::GestureEvent::TouchCancel);
         }
         if self.pointer.is_none() && self.touch.is_none() {

@@ -309,6 +309,56 @@ pub mod metal {
         || crate::gpu::present_policy::is_dx12_warp(info);
     RenderTier::for_gpu(software)
 }
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+#[doc(hidden)] pub fn core_adapter_info(info: rune_gpu::AdapterInfo) -> rune_core::AdapterInfo {
+    info
+}
+
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+#[doc(hidden)] pub(crate) fn core_gpu_adapter_info(
+    info: Option<std::sync::Arc<rune_gpu::AdapterInfo>>,
+) -> Option<std::sync::Arc<rune_core::AdapterInfo>> {
+    info
+}
+
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[doc(hidden)] pub fn core_adapter_info(info: rune_gpu::AdapterInfo) -> rune_core::AdapterInfo {
+    let device_type = match info.device_type {
+        rune_gpu::DeviceType::Other => rune_core::DeviceType::Other,
+        rune_gpu::DeviceType::IntegratedGpu => rune_core::DeviceType::IntegratedGpu,
+        rune_gpu::DeviceType::DiscreteGpu => rune_core::DeviceType::DiscreteGpu,
+        rune_gpu::DeviceType::VirtualGpu => rune_core::DeviceType::VirtualGpu,
+        rune_gpu::DeviceType::Cpu => rune_core::DeviceType::Cpu,
+    };
+    let backend = match info.backend {
+        rune_gpu::Backend::Noop => rune_core::Backend::Noop,
+        rune_gpu::Backend::Vulkan => rune_core::Backend::Vulkan,
+        rune_gpu::Backend::Metal => rune_core::Backend::Metal,
+        rune_gpu::Backend::Dx12 => rune_core::Backend::Dx12,
+        rune_gpu::Backend::Gl => rune_core::Backend::Gl,
+        rune_gpu::Backend::BrowserWebGpu => rune_core::Backend::BrowserWebGpu,
+    };
+    rune_core::AdapterInfo {
+        name: info.name,
+        vendor: info.vendor,
+        device: info.device,
+        device_type,
+        device_pci_bus_id: info.device_pci_bus_id,
+        driver: info.driver,
+        driver_info: info.driver_info,
+        backend,
+        subgroup_min_size: info.subgroup_min_size,
+        subgroup_max_size: info.subgroup_max_size,
+        transient_saves_memory: info.transient_saves_memory,
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[doc(hidden)] pub(crate) fn core_gpu_adapter_info(
+    info: Option<std::sync::Arc<rune_gpu::AdapterInfo>>,
+) -> Option<std::sync::Arc<rune_core::AdapterInfo>> {
+    info.map(|info| std::sync::Arc::new(core_adapter_info(std::sync::Arc::unwrap_or_clone(info))))
+}
 
 /// Registers cold host services (post-compile glibc heap trim, worker CPU clocks, the Windows
 /// accessibility screen-reader probe, or browser WebGPU JS error scopes) once per process.

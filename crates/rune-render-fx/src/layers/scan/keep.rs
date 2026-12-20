@@ -115,6 +115,8 @@ impl LayersScanKeepFxExt for crate::Renderer {
                 || !crate::upload::occlude::is_pure_inline_layer_marker(inst)
                 || !clip_non_empty(inst.clip)
                 || !is_scissor_clip(inst.clip, inst.fade)
+                || l.frost != [0.0; 2] || l.cache_ahead || l.frost_ahead
+                || inst.layer_frost() != [0.0; 2] || inst.layer_cache_ahead() || inst.layer_frost_ahead()
             {
                 return false;
             }
@@ -305,6 +307,11 @@ impl LayersScanKeepPrivFxExt for crate::Renderer {
             let inst = &instances[l.begin as usize];
             let end_inst = &instances[l.end as usize];
             if inst.kind() != Some(Kind::Layer) || end_inst.kind() != Some(Kind::LayerEnd) {
+                return false;
+            }
+            if l.frost != [0.0; 2] || l.cache_ahead || l.frost_ahead
+                || inst.layer_frost() != [0.0; 2] || inst.layer_cache_ahead() || inst.layer_frost_ahead()
+            {
                 return false;
             }
             match layers.planner.dispositions[i] {
@@ -652,7 +659,8 @@ impl LayersScanKeepPrivFxExt for crate::Renderer {
                         t.cache == Some(key)
                             && crate::layers::filter::target_cache_ready(t)
                             && stops_valid(t, l.fade_stops)
-                            && layers.slabs.quad_has_bytes(t.slab_slot.index())
+                            && (!l.visible() || l.shows_source()
+                                || layers.slabs.quad_has_bytes(t.slab_slot.index()))
                     }) {
                         return false;
                     }
@@ -702,7 +710,9 @@ impl LayersScanKeepPrivFxExt for crate::Renderer {
             let uses_standard_composite =
                 l.mask.is_none() && !matches!(disp, Disposition::ScrollFadeBlur { .. });
             if (l.blend == Blend::PlusLighter && core.additive.is_none())
-                || (l.blur > 0.0 && layers.blur.is_none())
+                || ((l.blur > 0.0 || l.needs_frost()) && layers.blur.is_none())
+                || layers.targets[i].as_ref().is_some_and(|t| t.frost_pending(l)
+                    || t.frost.as_ref().is_some_and(|f| !f.valid_source_epoch(ctx)))
                 || (uses_standard_composite
                     && l.uses_filtered_composite()
                     && layers.filtered_affine.as_ref().is_none_or(crate::layers::filter::FilteredAffinePipelines::is_unavailable))

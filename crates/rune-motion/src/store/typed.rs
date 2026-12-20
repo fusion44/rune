@@ -458,12 +458,22 @@ impl AnimationStore {
     /// True when any property track on `node` is currently active.
     #[inline]
     pub fn is_node_animating(&self, node: NodeId) -> bool {
+        self.any_node_track_animating(node, |_| true)
+    }
+
+    /// Like [`Self::is_node_animating`], excluding a property applied outside a retained raster.
+    #[inline]
+    pub fn is_node_animating_except<T>(&self, node: NodeId, except: Prop<T>) -> bool {
+        self.any_node_track_animating(node, |prop| prop != except.id)
+    }
+
+    fn any_node_track_animating(&self, node: NodeId, include: impl Fn(PropId) -> bool) -> bool {
         if self.active.is_empty() {
             return false;
         }
         let mut t = self.node_head.get(&node.0).copied().unwrap_or(NONE);
         while t != NONE {
-            if self.t_slot[t as usize] != NONE {
+            if self.t_slot[t as usize] != NONE && include(self.t_meta[t as usize].prop) {
                 return true;
             }
             t = self.t_meta[t as usize].node_next;

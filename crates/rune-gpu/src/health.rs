@@ -42,23 +42,35 @@ impl ErrorLog {
 
 /// Whether `device` is lost or its GPU was removed (a reset after a timeout, a driver update, a
 /// GPU unplugged, a command-buffer hang, or a polled `destroy()`). Checks `device.is_lost()` on
-/// every backend; on Windows this also queries `ID3D12Device::GetDeviceRemovedReason` in case
-/// D3D12 reports removal before the device's loss latch flips.
+/// direct backends; on Windows this also queries `ID3D12Device::GetDeviceRemovedReason` in case
+/// D3D12 reports removal before the device's loss latch flips. On the Linux wgpu backend (`gles`)
+/// wgpu has no synchronous loss query, so this returns `false`; loss is delivered through
+/// `Device::set_device_lost_callback` and tracked by the host.
 #[allow(unsafe_code)]
 pub fn removed(device: &crate::Device) -> bool {
-    if device.is_lost() {
-        return true;
-    }
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
     {
-        device
-            .try_raw_d3d12_device()
-            // SAFETY: plain status query on the live `ID3D12Device`.
-            .is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
+        // wgpu exposes no synchronous device-lost query; loss is delivered through
+        // `Device::set_device_lost_callback` / `on_uncaptured_error` and tracked by the host.
+        let _ = device;
         false
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        if device.is_lost() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            device
+                .try_raw_d3d12_device()
+                // SAFETY: plain status query on the live `ID3D12Device`.
+                .is_some_and(|d| unsafe { d.GetDeviceRemovedReason() }.is_err())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
     }
 }
 

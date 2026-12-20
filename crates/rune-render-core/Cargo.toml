@@ -14,8 +14,9 @@ default = ["media", "metal-backend", "metal-wgsl-compiler", "partial-damage", "u
 alloc-sites = ["procwatch/alloc-sites", "rune-gpu/test-gpu-counters"]
 # Headless benchmark instrumentation; ordinary builds contain no phase clocks.
 frame-profile = []
-# Deprecated no-op alias (Linux uses direct Vulkan).
-gles = []
+# Opt in to Linux Vulkan and GLES via wgpu.
+gles = ["rune-gpu/gles"]
+retained-stack = ["gles", "uber-shaders"]
 # Zero-copy native video/external surface hook seam (`surface_hooks`, `PaintSurfaceDraw`,
 # `Renderer::{build_surfaces,prepare_surfaces,import_surface_erased}`). On by default; off,
 # native-surface renderer hooks and `Vec<PaintSurfaceDraw>` fields compile out. Concrete media

@@ -27,6 +27,9 @@ fn oversized_layer() -> Layer {
         blend_mode: rune_core::BlendMode::Normal,
         isolated: false, filter: crate::LayerFilter::Linear, mips: false,
         blur: 0.0,
+        frost: [0.0; 2],
+        cache_ahead: false,
+        frost_ahead: false,
         blur_atlas: false,
         shader: None,
         mask: None,
@@ -124,6 +127,7 @@ fn cached_older_sig_does_not_evict_needed_spare_under_sdr_cap() {
         HeldTarget(super::super::Held {
             size,
             bytes: u64::from(size[0]) * u64::from(size[1]) * 4,
+            frost_bytes: 0,
             cache,
             last_used,
             content: [0.0; 2], mipped: false,
@@ -213,6 +217,7 @@ fn blurred_cached_layer_accounts_retained_blur_scratch_in_cache_budget() {
     let blurred_spare = [HeldTarget(super::super::Held {
         size: [128, 64],
         bytes: 128 * 1024,
+        frost_bytes: 0,
         cache: None,
         last_used: 1,
         content: [0.0; 2], mipped: false,
@@ -265,6 +270,7 @@ fn blurred_cached_layer_accounts_retained_blur_scratch_in_cache_budget() {
     let retained = [HeldTarget(super::super::Held {
         size: [64, 64],
         bytes: 32 * 1024,
+        frost_bytes: 0,
         cache: Some((8, 1)),
         last_used: 1,
         content: [0.0; 2], mipped: false,
@@ -291,6 +297,7 @@ fn blurred_cached_layer_accounts_retained_blur_scratch_in_cache_budget() {
     let exact_blurred_spare = [HeldTarget(super::super::Held {
         size: [64, 64],
         bytes: 64 * 1024,
+        frost_bytes: 0,
         cache: None,
         last_used: 1,
         content: [0.0; 2], mipped: false,
@@ -365,6 +372,7 @@ fn oversized_slot_drop_preserves_pending_spare_trim_to_sdr_cap() {
         HeldTarget(super::super::Held {
             size,
             bytes: u64::from(size[0]) * u64::from(size[1]) * 4,
+            frost_bytes: 0,
             cache,
             last_used,
             content: [0.0; 2], mipped: false,
@@ -457,6 +465,7 @@ fn mobile_tbdr_inline_transition_parks_and_reclaims_fullscreen_sheet_spare() {
         HeldTarget(super::super::Held {
             size,
             bytes: u64::from(size[0]) * u64::from(size[1]) * 4,
+            frost_bytes: 0,
             cache: None,
             last_used,
             content: [0.0; 2], mipped: false,
@@ -486,6 +495,7 @@ fn mobile_tbdr_inline_transition_parks_and_reclaims_fullscreen_sheet_spare() {
         true,
         4096,
         16384,
+        (0, 0),
     );
     assert_eq!(planner.dispositions, [Disposition::Inline]);
     assert!(
@@ -521,6 +531,7 @@ fn mobile_tbdr_inline_transition_parks_and_reclaims_fullscreen_sheet_spare() {
         true,
         4096,
         16384,
+        (0, 0),
     );
     assert!(
         planner.moves.contains(&Move::Set {
@@ -547,6 +558,7 @@ fn mobile_tbdr_inline_transition_parks_and_reclaims_fullscreen_sheet_spare() {
             true,
             4096,
             16384,
+            (0, 0),
         );
         assert!(
             planner.moves.contains(&Move::DropSlot(0)),
@@ -864,6 +876,7 @@ fn decide_rejects_zero_bucket_cache_and_saturates_active_bytes() {
         true,
         4096,
         8192,
+        (0, 0),
     );
     assert_eq!(planner.dispositions[0], Disposition::Skip);
     assert!(matches!(planner.dispositions[1], Disposition::Render { cache: Some((2, 1)), .. }));
@@ -874,6 +887,7 @@ fn decide_rejects_zero_bucket_cache_and_saturates_active_bytes() {
         HeldTarget(super::super::Held {
             size: [64, 64],
             bytes: huge,
+            frost_bytes: 0,
             cache: Some((10, 1)),
             last_used: 2,
             content: [0.0; 2], mipped: false,
@@ -881,6 +895,7 @@ fn decide_rejects_zero_bucket_cache_and_saturates_active_bytes() {
         HeldTarget(super::super::Held {
             size: [64, 64],
             bytes: 100,
+            frost_bytes: 0,
             cache: Some((11, 1)),
             last_used: 1,
             content: [0.0; 2], mipped: false,
@@ -901,7 +916,7 @@ fn decide_rejects_zero_bucket_cache_and_saturates_active_bytes() {
 
     // Zero-bucket and `> max_dim` retained hits are skipped on the fast path.
     let mk_h = |size, bytes, cache, last_used| {
-        HeldTarget(super::super::Held { size, bytes, cache, last_used, content: [0.0; 2], mipped: false })
+        HeldTarget(super::super::Held { size, bytes, frost_bytes: 0, cache, last_used, content: [0.0; 2], mipped: false })
     };
     let fast_ret = [mk_h([64, 64], 16_384, Some((20, 1)), 1), mk_h([4096, 64], 16_384, Some((21, 1)), 2)];
     let sub_hit = layer_with(0.5, 16.0, 0.5, 0.0, Some((20, 1)));
@@ -916,6 +931,7 @@ fn decide_rejects_zero_bucket_cache_and_saturates_active_bytes() {
         true,
         4096,
         8192,
+        (0, 0),
     );
     assert_eq!(planner.dispositions[0], Disposition::Skip);
     assert!(matches!(planner.dispositions[1], Disposition::Render { cache: None, .. }));

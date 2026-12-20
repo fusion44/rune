@@ -1,8 +1,8 @@
 //! Linux Vulkan `VK_KHR_external_semaphore_fd` (`SYNC_FD`) GPU wait and `poll(2)` deferral helpers.
 
 use crate::native_surface::pipeline::completion::{OnRead, ReadWorker};
+use crate::native_surface::vk_abi as vk;
 use crate::native_surface::vk_sync_fd;
-use rune_gpu::vk;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 

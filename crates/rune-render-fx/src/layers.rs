@@ -24,6 +24,8 @@ pub mod rest;
 pub mod scan;
 pub mod slab;
 pub mod tiles;
+#[cfg(all(target_os = "linux", feature = "retained-stack"))]
+pub(crate) mod retained_stack;
 pub use hooks::{
     register_layer_effects, register_layer_isolation, register_layer_shader_effects,
 };
@@ -74,6 +76,8 @@ pub struct Layers {
     pub cache_render_pending: std::sync::atomic::AtomicBool,
     /// Snapshot of renderer/stream inputs `plan` was built against (`None` if empty or unclosed).
     pub plan_guard: Option<PlanGuard>,
+    #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+    pub(crate) stack_batch: Option<retained_stack::Batch>,
     /// Per-renderer `rune.render.layers_cpu` heap-breakdown lease (auto-released on `Drop`).
     pub(crate) layers_cpu_gauge: procwatch::Lease,
     /// Test-only: the most bytes of live targets and their blur scratches a frame has held at once.
@@ -163,6 +167,7 @@ pub(crate) fn sync_core_plan(plan: &[Layer], core_plan: &mut Vec<crate::layers_c
         end: l.end,
         cache: l.cache,
         blur: l.blur,
+        frost: l.frost,
         blur_atlas: l.blur_atlas,
         turn: l.turn,
         shader: l.shader,
@@ -411,7 +416,8 @@ impl Layers {
             Some(Disposition::Inline | Disposition::InlineCutout(_) | Disposition::Skip | Disposition::Tiled { .. }) | None => true,
             Some(Disposition::ScrollFadeBlur { .. } | Disposition::BlurAtlas { .. }) => false,
             Some(Disposition::Render { .. } | Disposition::Cached { .. }) => {
-                l.turn.is_none() && !l.free && l.blur == 0.0 && l.shader.is_none() && l.mask.is_none() && l.motion_blur.is_none() && l.drop_shadow.is_none()
+                l.turn.is_none() && !l.free && l.blur == 0.0 && l.frost[0] == 0.0
+                    && l.shader.is_none() && l.mask.is_none() && l.motion_blur.is_none() && l.drop_shadow.is_none()
             }
         })
     }
@@ -563,6 +569,8 @@ impl Layers {
         if invalidate_ds {
             self.drop_shadow.invalidate_render_reuse();
         }
+        #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+        retained_stack::forget_surface_captures(self);
     }
 }
 
@@ -665,6 +673,15 @@ impl crate::layers_core::LayersFxBackend for Layers {
     }
     #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
     fn clear_all(&mut self) { Layers::clear_all(self); }
+    #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+    fn draw_retained_stack(
+        &self,
+        pass: &mut rune_gpu::RenderPass<'_>,
+        pipeline: &rune_gpu::RenderPipeline,
+        view: &rune_gpu::TextureView,
+    ) -> bool {
+        Layers::draw_retained_stack(self, pass, pipeline, view)
+    }
 }
 
 impl Default for Layers {
@@ -697,6 +714,8 @@ impl Default for Layers {
             frame_stamp: 0,
             cache_render_pending: std::sync::atomic::AtomicBool::new(false),
             plan_guard: None,
+            #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+            stack_batch: None,
             layers_cpu_gauge: procwatch::Lease::empty(&rest::LAYERS_CPU_GAUGE),
             #[cfg(any(test, feature = "test-hooks"))]
             peak: 0,
@@ -752,6 +771,7 @@ pub struct Target {
     /// Deduplicated image page indices baked into this target's cached raster (`cache.is_some()`).
     pub cached_images: Vec<usize>,
     pub blur: Option<layer_blur::Scratch>,
+    pub(crate) frost: Option<Box<layer_blur::Frost>>,
     pub shader: Option<element_shader::Scratch>,
     /// The node and signature of the cached content, if this target is kept.
     pub cache: Option<(u64, u64)>,
@@ -768,6 +788,8 @@ pub struct Target {
     pub encoded_error_gen: u64,
     pub encode_sync: std::sync::Arc<encode::TargetEncodeSync>,
     pub skip_render: bool,
+    #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+    pub(crate) opaque_texels: Option<[[f32; 4]; 2]>,
     pub mips_valid: std::sync::atomic::AtomicBool,
     pub child_mip_degraded: std::sync::atomic::AtomicBool,
     pub composite_mip0: Option<rune_gpu::BindGroup>,
@@ -776,12 +798,27 @@ pub struct Target {
     pub outline_rows: u32,
 }
 
+impl Target {
+    fn composite_atlas<'a>(&'a self, atlas: &'a rune_gpu::Texture) -> &'a rune_gpu::Texture {
+        self.frost.as_ref().map_or(atlas, |f| &*f.output)
+    }
+
+    fn frost_pending(&self, layer: &Layer) -> bool {
+        layer.needs_frost() && self.frost.as_ref().is_some_and(|f| !f.sync.is_confirmed())
+    }
+
+    fn drop_frost(&mut self) {
+        if self.frost.take().is_some() { self.composite_parent = Some((0, 0)); }
+    }
+}
+
 impl Describe for Target {
     /// What the plan reads about it: its size, what it keeps and what it costs, with no handle.
     fn held(&self) -> Held {
         Held {
             size: [self.texture.width(), self.texture.height()],
             bytes: <Renderer as LayersFxExt>::target_bytes(self),
+            frost_bytes: self.frost.as_ref().map_or(0, |f| f.bytes()),
             cache: self.cache.filter(|_| filter::target_cache_ready(self)),
             last_used: self.last_used,
             content: self.content_size,
@@ -802,6 +839,9 @@ impl LayersFxExt for crate::Renderer {
     fn target_bytes(t: &Target) -> u64 {
         let bpp = u64::from(t.texture.format().block_copy_size(None).unwrap());
         let mut bytes = crate::mip_chain_bytes(t.texture.width(), t.texture.height(), t.texture.mip_level_count(), 1, bpp);
+        if let Some(frost) = &t.frost {
+            bytes += frost.bytes();
+        }
         if let Some(shader) = &t.shader {
             bytes += shader.bytes();
         }
@@ -823,7 +863,7 @@ impl LayersFxExt for crate::Renderer {
             .iter()
             .take_while(|c| c.begin < l.end)
             .any(|c| c.parent == Some(index) && c.planned != Planned::Hidden && !c.blend_mode.is_normal());
-        l.isolated || scopes_blend || !l.blend_mode.is_normal() || spec_isolates(l.cache.is_some(), l.shader.is_some() || l.mask.is_some() || l.motion_blur.is_some() || l.scroll_fade_blur.is_some() || l.drop_shadow.is_some() || l.fade_stops.is_some(), l.opacity, l.blend, additive_parent, l.blur, l.fade, l.clip, l.turn.is_some(), l.hole)
+        l.isolated || scopes_blend || !l.blend_mode.is_normal() || spec_isolates(l.cache.is_some() || l.frost[0] > 0.0, l.shader.is_some() || l.mask.is_some() || l.motion_blur.is_some() || l.scroll_fade_blur.is_some() || l.drop_shadow.is_some() || l.fade_stops.is_some(), l.opacity, l.blend, additive_parent, l.blur, l.fade, l.clip, l.turn.is_some(), l.hole)
     }
 
     #[inline]
@@ -959,10 +999,13 @@ impl LayersPrivFxExt for crate::Renderer {
             composite_globals: None, composite_globals_state: CompositeGlobalsState::Main,
             base, composite, images: Vec::new(), glyphs: Vec::new(),
             bound_images: Vec::new(), bound_glyphs: Vec::new(), needed_images: Vec::new(), needed_glyphs: Vec::new(), cached_images: Vec::new(),
-            blur: None, shader: None,
+            blur: None, frost: None, shader: None,
             cache: None, last_used: 0, content_size: [0.0; 2], binding: self.layers.bindings,
             rendered_sig: None, rendered_image_mask: 0, encoded_lost_gen: 0, encoded_error_gen: 0,
-            encode_sync: std::sync::Arc::new(encode::TargetEncodeSync::default()), skip_render: false, mips_valid: std::sync::atomic::AtomicBool::new(false), child_mip_degraded: std::sync::atomic::AtomicBool::new(false), composite_mip0,
+            encode_sync: std::sync::Arc::new(encode::TargetEncodeSync::default()), skip_render: false,
+            #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+            opaque_texels: None,
+            mips_valid: std::sync::atomic::AtomicBool::new(false), child_mip_degraded: std::sync::atomic::AtomicBool::new(false), composite_mip0,
             #[cfg(any(test, feature = "test-hooks"))]
             outline_rows: self.uber.outlines().map_or(0, rune_gpu::Texture::height) }
     }

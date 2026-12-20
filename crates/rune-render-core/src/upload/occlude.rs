@@ -791,6 +791,7 @@ pub fn is_pure_inline_layer_marker(inst: &Instance) -> bool {
         && !inst.layer_mips()
         && rune_paint::layer_blur_sigma(inst.params[2]) == 0.0
         && inst.params[3] == 0.0
+        && inst.layer_frost()[0] == 0.0
         && inst.fade == [0; 4]
         && inst.layer_transform().is_none()
         && inst.radii[3] == 0.0

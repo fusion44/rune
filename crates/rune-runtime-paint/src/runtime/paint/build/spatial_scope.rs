@@ -268,7 +268,7 @@ impl PaintBuildSpatialScopeCoreExt for RuntimeCore {
         }
         if !self.paint.spatial.can_push() || self.paint.spatial.is_spilled(id)
             || a.in_cache || a.open_cache || a.skip_paint || a.is_flight || a.raised
-            || n.above.is_some() || (a.sc - 1.0).abs() > 1e-5 || a.anchor != a.anchor_to
+            || n.above.is_some() || n.scroll_edges.stretch() || (a.sc - 1.0).abs() > 1e-5 || a.anchor != a.anchor_to
             || a.turn_index != 0 || a.has_own_turn || a.has_cover || a.has_origin_contain
             || a.loop_drawn || n.looping.is_some() || n.growth.is_some()
             || self.motion.growth_active() || !self.paint.row_dy.is_empty()

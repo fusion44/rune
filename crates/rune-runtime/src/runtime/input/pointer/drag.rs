@@ -29,6 +29,7 @@ impl RuntimeCore {
         self.cancel_touch_contacts(false);
         self.cancel_raw_touches();
         self.cancel_gesture_arena();
+        self.reset_touch_capture();
         let owners = &self.pointer.gesture_owners;
         let has_owned = matches!(owners.magnify, capture::GestureOwner::Owned(_))
             || matches!(owners.rotate, capture::GestureOwner::Owned(_))

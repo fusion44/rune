@@ -13,6 +13,8 @@ pub(crate) mod coord;
 #[doc(hidden)]
 pub mod lcd;
 pub mod pinned;
+#[cfg(all(target_os = "linux", feature = "retained-stack"))]
+pub(crate) mod retained_stack;
 #[doc(hidden)]
 pub mod windfoil_warm;
 
@@ -93,6 +95,12 @@ pub const PINNED_SLOT_LAYER: usize = 6;
 pub const PINNED_SLOT_TRIANGLE: usize = 7;
 pub const PINNED_SLOT_RECT_OPAQUE: usize = 8;
 pub const PINNED_SLOT_RECT_FAST: usize = 9;
+
+/// GLES-only whole-span shortcut, not eligible for the generic pinned-run router.
+#[cfg(target_os = "linux")]
+pub(crate) const PINNED_SLOT_SOLID_RECT: usize = PINNED_SLOTS;
+#[cfg(all(target_os = "linux", feature = "retained-stack"))]
+pub const PINNED_SLOT_RETAINED_STACK: usize = PINNED_SLOT_SOLID_RECT + 1;
 
 /// DX12 precompiled pinned fragment entry pairing its runtime pipeline slot with its shader
 /// `Kind` discriminant, whether it compiles from outline-free Classic WGSL, and its `.dxbc`

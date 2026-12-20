@@ -96,6 +96,7 @@ impl LayersDescriptorFxExt for crate::Renderer {
             },
         );
         quad.fade = l.fade;
+        quad.fill[0] = l.frost[0];
         if cached_uv {
             if (t.content_size[0] - rect[2]).abs() > 0.5
                 || (t.content_size[1] - rect[3]).abs() > 0.5

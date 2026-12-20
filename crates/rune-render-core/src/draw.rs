@@ -407,6 +407,13 @@ impl Renderer {
             target.is_none(),
             format == self.format,
         );
+        #[cfg(target_os = "linux")]
+        let solid_rect = self.pinned.as_deref()
+            .filter(|_| pinned_enabled && !is_lcd_pass)
+            .and_then(|p| p.get(variant::PINNED_SLOT_SOLID_RECT))
+            .and_then(Option::as_ref);
+        #[cfg(not(target_os = "linux"))]
+        let solid_rect: Option<&rune_gpu::RenderPipeline> = None;
         let (origin, _) = self.target_frame(target);
         let opaque_safe = unscaled_viewport
             && origin[0].is_finite()
@@ -574,6 +581,30 @@ impl Renderer {
                             raw_pass.draw(0..4, run);
                         }
                     }
+                    runs::ScheduledDrawPayload::SolidRect { start, end } => {
+                        #[cfg(any(feature = "uber-shaders", test))]
+                        {
+                            if state.set_vertex(renderer_id, wide_buf_addr) {
+                                raw_pass.set_vertex_buffer(0, self.instances.slice(..));
+                                if let Some(stats) = local_glyph_pack.as_mut() {
+                                    stats.vertex_buffer_binds += 1;
+                                }
+                            }
+                            let Some(pipeline) = solid_rect else { return };
+                            if set_pipeline_preserving_style_block(state, renderer_id, std::ptr::from_ref(pipeline).addr()) {
+                                raw_pass.set_pipeline(pipeline);
+                                if let Some(stats) = local_glyph_pack.as_mut() {
+                                    stats.pipeline_binds += 1;
+                                }
+                            }
+                            local_draws = local_draws.saturating_add(1);
+                            raw_pass.draw(0..4, start..end);
+                        }
+                        #[cfg(not(any(feature = "uber-shaders", test)))]
+                        {
+                            let _ = (start, end, solid_rect);
+                        }
+                    }
                     runs::ScheduledDrawPayload::Compact {
                         compact_start, compact_end, style_block, is_lcd, unfaded, ..
                     } => {
@@ -628,9 +659,17 @@ impl Renderer {
                                     stats.record_shadow_absent_draw(&self.kinds, wide_start..wide_end);
                                 }
                             }
+                            runs::ScheduledDrawPayload::SolidRect { start, end } => {
+                                if let Some(instances) = shadow_instances {
+                                    stats.record_emitted_draw(instances, start..end, RunPipeline::PinnedRect, eligible_window_pass, expected_page);
+                                } else {
+                                    stats.record_shadow_absent_draw(&self.kinds, start..end);
+                                }
+                            }
                         }
                     }
-                    if resolved_pipeline.is_some() || visible_runs.is_some() {
+                    let is_solid_rect = matches!(payload, runs::ScheduledDrawPayload::SolidRect { .. });
+                    if is_solid_rect || resolved_pipeline.is_some() || visible_runs.is_some() {
                         if let Some(ready) = coalescer.finish() {
                             emit_gpu(ready, None, &mut local_glyph_pack);
                         }
@@ -663,6 +702,9 @@ impl Renderer {
                         let bounds = hoist_bounds.range_bounds(wide_start..wide_end);
                         runs::ScheduledDraw::new(payload, key, bounds)
                     }
+                    runs::ScheduledDrawPayload::SolidRect { .. } => {
+                        runs::ScheduledDraw::new(payload, None, None)
+                    }
                 };
                 compact_glyph::for_each_draw_segment(vis, compact_runs, |seg| match seg {
                     compact_glyph::DrawSegment::Wide(sub) => {
@@ -672,6 +714,30 @@ impl Renderer {
                         compact_glyph::for_each_excluding(sub.start as usize..sub.end as usize, wide_skipped_guard, |safe| {
                             let safe_sub = safe.start as u32..safe.end as u32;
                             if visible_runs.is_some_and(|vr| !range_overlaps_runs(safe_sub.clone(), vr)) {
+                                return;
+                            }
+                            #[cfg(target_os = "linux")]
+                            if solid_rect.is_some()
+                                && variant::pinned::gles::solid_rect_span(shadow_all, safe_sub.clone())
+                            {
+                                let mut emit_solid = |range: std::ops::Range<u32>| {
+                                    let payload = runs::ScheduledDrawPayload::SolidRect {
+                                        start: range.start,
+                                        end: range.end,
+                                    };
+                                    if hoist_active {
+                                        scheduler.push_lazy(payload, &mut resolve_scheduled, &mut |p| emit_scheduled(p, None));
+                                    } else {
+                                        emit_scheduled(payload, None);
+                                    }
+                                };
+                                match visible_runs {
+                                    None => emit_solid(safe_sub.clone()),
+                                    Some(vr) => {
+                                        for_each_range_overlap(safe_sub.clone(), vr, &mut emit_solid)
+                                    }
+                                }
+                                is_split = true;
                                 return;
                             }
                             // A span whose pipelines alternate (a chip behind each token, a terminal's cell backgrounds

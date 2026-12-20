@@ -278,10 +278,13 @@ impl Gpu {
                         crate::gpu::health::instance_is_current(&instance),
                     ) {
                         refreshed_stale = true;
-                        instance = Self::instance_for(wanted);
-                        surface = make_surface(&instance).map_err(|message| {
-                            SurfaceSetupError { kind: Failure::SurfaceCreate, message }
-                        })?;
+                        (instance, surface) = Self::make_refreshed_surface_for_setup(
+                            Self::instance_for(wanted),
+                            policy_override != Some(Policy::Pinned),
+                            allow_software_gl,
+                            &mut make_surface,
+                            &surface_ref,
+                        )?;
                         continue;
                     }
                     let allow_widen = policy_override != Some(Policy::Pinned)
@@ -333,10 +336,13 @@ impl Gpu {
             ) {
                 refreshed_stale = true;
                 drop(kept_surface);
-                instance = Self::instance_for(wanted);
-                surface = make_surface(&instance).map_err(|message| {
-                    SurfaceSetupError { kind: Failure::SurfaceCreate, message }
-                })?;
+                (instance, surface) = Self::make_refreshed_surface_for_setup(
+                    Self::instance_for(wanted),
+                    policy_override != Some(Policy::Pinned),
+                    allow_software_gl,
+                    &mut make_surface,
+                    &surface_ref,
+                )?;
                 continue;
             }
             let effects = fallback::step(&mut state, Event::Failed { kind: fail_kind, error: fail_msg });
@@ -576,7 +582,9 @@ impl Gpu {
 
     #[cfg(target_os = "linux")]
     fn can_switch_linux_gl_surface(instance: &rune_gpu::Instance) -> bool {
-        crate::gpu::backend::linux_lazy_gl_enabled() && Self::is_cached_vulkan_instance(instance)
+        crate::gpu::backend::linux_lazy_gl_enabled()
+            && Self::is_cached_vulkan_instance(instance)
+            && Self::enumerate_adapters_serialized(instance).is_empty()
     }
 
     #[cfg(target_os = "linux")]
@@ -596,6 +604,47 @@ impl Gpu {
             a.is_surface_supported(gl_surface)
                 && !crate::gpu::fallback::is_software_adapter(&a.get_info())
         })
+    }
+
+    /// Creates a surface for a refreshed stale instance, letting Linux recover a
+    /// `Backends::VULKAN`-only instance that cannot create a raw surface (direct-driver widening
+    /// under automatic policy, then lazy `Backends::GL` fallback gated on `allow_software_gl`).
+    /// Reuses the same recovery state machine as initial surface setup so the returned instance
+    /// always matches the surface created on it.
+    fn make_refreshed_surface_for_setup<S>(
+        instance: rune_gpu::Instance,
+        allow_fallback: bool,
+        allow_software_gl: bool,
+        make_surface: &mut impl FnMut(&rune_gpu::Instance) -> Result<S, String>,
+        surface_ref: &impl Fn(&S) -> Option<&rune_gpu::Surface<'_>>,
+    ) -> Result<(rune_gpu::Instance, S), SurfaceSetupError> {
+        #[cfg(target_os = "linux")]
+        {
+            create_initial_surface_with_fallback(
+                instance,
+                allow_fallback,
+                Self::env_fallback_policy(),
+                allow_software_gl,
+                make_surface,
+                Self::is_direct_driver_instance,
+                Self::widen_to_unlimited_instance,
+                Self::can_switch_linux_gl_surface,
+                Self::probe_linux_gl_surface,
+                |gl_adapters, gl_surface| {
+                    surface_ref(gl_surface)
+                        .is_some_and(|surface| Self::gl_surface_supports_hardware(gl_adapters, surface))
+                },
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (allow_fallback, allow_software_gl, surface_ref);
+            let surface = make_surface(&instance).map_err(|message| SurfaceSetupError {
+                kind: crate::gpu::fallback::Failure::SurfaceCreate,
+                message,
+            })?;
+            Ok((instance, surface))
+        }
     }
 
     /// Creates an initial window surface on `instance`, recovering on Linux when a
@@ -738,7 +787,7 @@ fn recover_initial_surface_with_fallback<I, S, G>(
         }
     }
 
-    if allow_fallback && can_switch_gl(&instance) {
+    if allow_fallback && policy == Policy::Automatic && can_switch_gl(&instance) {
         let probe = probe_gl();
         let eligible = if allow_software_gl { probe.has_any } else { probe.has_hardware };
         if eligible && let Ok(gl_surface) = make_surface(&probe.instance) {

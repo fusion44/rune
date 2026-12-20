@@ -87,7 +87,7 @@ impl Layers {
                 return None;
             }
             let l = &self.plan[k];
-            let disp = self.planner.dispositions.get(k).copied()?;
+            let disp = l.destination(self.planner.dispositions.get(k).copied()?);
             if matches!(disp, Disposition::Render { .. } | Disposition::Cached { .. } | Disposition::Tiled { .. } | Disposition::ScrollFadeBlur { .. } | Disposition::BlurAtlas { .. }) {
                 let rect = disp.rect();
                 if !rect.iter().all(|v| v.is_finite())
@@ -110,6 +110,7 @@ impl Layers {
                     f32_bits(l.clip[0]), f32_bits(l.clip[1]), f32_bits(l.clip[2]), f32_bits(l.clip[3]),
                     f32_bits(l.opacity),
                     f32_bits(l.blur),
+                    f32_bits(l.frost[0]), f32_bits(l.frost[1]),
                     u32::from(l.blend == Blend::PlusLighter) | (u32::from(l.blend_mode.as_u8()) << 1),
                     turn[0], turn[1], turn[2], turn[3], turn[4], turn[5], turn[6], turn[7], turn[8], turn[9],
                     l.fade[0], l.fade[1], l.fade[2], l.fade[3],
@@ -415,7 +416,7 @@ impl Layers {
             hazards.has_shader = true;
         }
         for (i, l) in self.plan.iter().enumerate() {
-            let disp = match self.planner.dispositions.get(i).copied() {
+            let disp = match self.planner.dispositions.get(i).copied().map(|d| l.destination(d)) {
                 Some(
                     d @ (Disposition::Render { .. }
                     | Disposition::Cached { .. }
@@ -436,7 +437,7 @@ impl Layers {
                 || l.fade_stops.is_some()
                 || !l.filter.is_linear()
                 || l.mips;
-            if !is_tiled && !has_effect && l.turn.is_none() && !l.free && l.blur == 0.0 {
+            if !is_tiled && !has_effect && l.turn.is_none() && !l.free && l.blur == 0.0 && l.frost[0] == 0.0 {
                 continue;
             }
             let Some(effect_sig) = self.layer_effect_sig(pending, page_bindings, image_content_gen, i, l, is_sfb) else {
@@ -542,6 +543,7 @@ impl Layers {
                 enclosing,
                 opacity_bits: f32_bits(l.opacity),
                 blur_bits: f32_bits(l.blur),
+                frost_bits: l.frost.map(f32_bits),
                 blend: u8::from(l.blend == Blend::PlusLighter) | (l.blend_mode.as_u8() << 1),
                 turn_bits: l.turn.map(LayerTransform::hash_bits),
                 free: l.free,

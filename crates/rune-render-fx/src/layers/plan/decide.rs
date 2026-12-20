@@ -5,6 +5,7 @@ use super::{
     is_scissor_clip, rect_of,
 };
 use crate::Blend;
+use crate::layer_blur;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::layers::MAX_RETAINED_TARGETS;
 #[cfg(test)]
@@ -140,6 +141,7 @@ impl Planner {
             isolate,
             max_dim,
             max_target,
+            (0, 0),
         );
     }
 
@@ -154,6 +156,7 @@ impl Planner {
         isolate: bool,
         max_dim: u32,
         max_target: u32,
+        inactive_tiles: (u64, usize),
     ) {
         let bpp = pools.bpp;
         let spare_cap = spare_policy.max_bytes_for_bpp(bpp);
@@ -174,9 +177,18 @@ impl Planner {
         let mut active = 0u64;
         let mut active_caches = 0usize;
         let mut parked_needs_trim = false;
+        // Descendants of an offscreen cache may be visible inside its source, but must not
+        // claim resources ahead of ordinary on-screen layers.
+        let mut deferred_end = 0;
+        let ordered = plan.iter().enumerate().map(move |(index, layer)| {
+            if layer.speculative() { deferred_end = deferred_end.max(layer.end); }
+            (index, layer, layer.begin < deferred_end)
+        });
+        let mut has_deferred = false;
         // First claim resident cache hits, so caches already on screen never thrash under a tight
         // budget.
-        for (index, layer) in plan.iter().enumerate() {
+        for (index, layer, deferred) in ordered.clone() {
+            if deferred { has_deferred = true; continue; }
             let rect = rect_of(layer.edges);
             if rect[2] == 0.0 || rect[3] == 0.0 || !isolate || layer.planned != Planned::Inline {
                 continue;
@@ -190,7 +202,7 @@ impl Planner {
             let Some(at) = self.kept.position(pools, |t| t.cache == Some(cache) && t.mipped == want_mipped) else {
                 continue;
             };
-            let bytes = self.kept.held(at, pools).bytes;
+            let bytes = layer.cache_hit_bytes(self.kept.held(at, pools), bpp);
             let over = active.saturating_add(bytes) > budget || active_caches >= max_caches;
             // A cache with contents keeps its place under the budget: it can't be made again cheaply.
             if over && layer.begin + 1 < layer.end {
@@ -234,7 +246,9 @@ impl Planner {
         let mut overflowed_blend_parent: Option<Vec<bool>> = None;
         // Settle every remaining layer's disposition and retained cache claims before assigning
         // targets, so an outgrown slot knows which later layers render offscreen and can take it.
-        for (index, layer) in plan.iter().enumerate() {
+        let shown = ordered.clone().filter(|&(_, _, deferred)| !deferred);
+        let deferred = ordered.take(if has_deferred { plan.len() } else { 0 }).filter(|&(_, _, deferred)| deferred);
+        for (index, layer, _) in shown.chain(deferred) {
             if matches!(self.dispositions[index], Disposition::Cached { .. }) {
                 continue;
             }
@@ -276,7 +290,7 @@ impl Planner {
             }
             if !isolate {
                 // Without isolation (`breaker`), every group draws straight into its parent.
-                self.dispositions[index] = Disposition::Inline;
+                self.dispositions[index] = if layer.visible() { Disposition::Inline } else { Disposition::Skip };
                 continue;
             }
             if layer.scroll_fade_blur.is_some() {
@@ -310,7 +324,44 @@ impl Planner {
                 // `cache = None` clears it from `resident_caches` so children re-emit next frame.
                 let has_contents = layer.begin + 1 < layer.end;
                 let want_mipped = target_mipped(bucket, layer.mips);
-                let needed = target_base_bytes(bucket, bpp, want_mipped);
+                let needed = target_base_bytes(bucket, bpp, want_mipped)
+                    + if layer.needs_frost() {
+                        layer_blur::Frost::storage([rect[2] as u32, rect[3] as u32], bpp)
+                    } else { 0 };
+                // A speculative ordinary blur keeps at most two work textures, each
+                // no larger than the chosen source bucket.
+                let needed = needed + if layer.speculative() && layer.blur > 0.0 {
+                    2 * u64::from(bucket[0]) * u64::from(bucket[1]) * bpp
+                } else { 0 };
+                if layer.speculative() {
+                    if layer.shows_source() && layer.visible() {
+                        self.dispositions[index] = Disposition::Inline;
+                    }
+                    // A broken filter cannot justify zero-mix preparation, but an independent
+                    // cache-ahead request can still prepare a hidden sharp source.
+                    if !layer.needs_frost() && layer.shows_source() && (layer.visible() || !layer.cache_ahead) {
+                        continue;
+                    }
+                    let held = previous.map(|at| self.kept.held(at, pools));
+                    let hit = held.filter(|h| h.cache == layer.cache && h.mipped == want_mipped);
+                    let cost = hit.map_or(needed, |h| layer.cache_hit_bytes(h, bpp));
+                    let other = self.kept.bytes(pools) - held.map_or(0, |h| h.bytes);
+                    let count = self.kept.len as usize - usize::from(previous.is_some());
+                    if active + other + cost + inactive_tiles.0 > budget
+                        || active_caches + count + inactive_tiles.1 >= max_caches
+                    {
+                        continue;
+                    }
+                    if let Some(at) = previous.filter(|_| hit.is_some()) {
+                        active += cost;
+                        active_caches += 1;
+                        self.dispositions[index] = Disposition::Cached { rect, cache: layer.cache };
+                        self.slots[index] = Some(self.kept.swap_remove(at));
+                        self.moves.push(Move::Set { slot: index, from: Kept::Retained(at) });
+                        continue;
+                    }
+                    if !has_contents || bucket[0] > max_dim || bucket[1] > max_dim { continue; }
+                }
                 if has_contents
                     && bucket[0] > 0
                     && bucket[1] > 0
@@ -328,7 +379,7 @@ impl Planner {
                         // an existing slot cannot evict a fitting spare needed later this frame.
                         Some(at) => {
                             let prev = self.kept.held(at, pools);
-                            let prev_kept_bytes = if layer.blur == 0.0 && layer.shader.is_none() {
+                            let prev_kept_bytes = if layer.blur == 0.0 && layer.shader.is_none() && !layer.needs_frost() {
                                 target_base_bytes(prev.size, bpp, prev.mipped)
                             } else {
                                 prev.bytes
@@ -362,6 +413,7 @@ impl Planner {
                     }
                     // Drawn like an uncached group, it only needs the part that shows.
                     bounds = rect_of(layer.vis);
+                    if !layer.visible() { continue; }
                 }
             }
             let additive_parent = layer
@@ -383,6 +435,7 @@ impl Planner {
                 && !has_blend_child
                 && !additive_parent
                 && layer.blur == 0.0
+                && layer.frost[0] == 0.0
                 && layer.fade[3] == 0
                 && scissor_clip
                 && layer.turn.is_none()
@@ -474,6 +527,9 @@ impl Planner {
             let want_mipped = target_mipped(bucket, layer.mips);
             let reserved_cache_bytes = if is_cached {
                 target_base_bytes(bucket, bpp, want_mipped)
+                    + if layer.needs_frost() {
+                        layer_blur::Frost::storage([bounds[2] as u32, bounds[3] as u32], bpp)
+                    } else { 0 }
             } else {
                 0
             };
@@ -484,7 +540,7 @@ impl Planner {
             };
             // Retained bytes that remain attached after `Move::Unblur` / `Move::Unshader`.
             let kept_bytes_of = |t: &super::Held| {
-                if layer.blur == 0.0 && layer.shader.is_none() {
+                if layer.blur == 0.0 && layer.shader.is_none() && !layer.needs_frost() {
                     target_base_bytes(t.size, bpp, t.mipped)
                 } else {
                     t.bytes
@@ -492,8 +548,11 @@ impl Planner {
             };
             let fits_cache_budget =
                 |t: &super::Held| !is_cached || kept_bytes_of(t) <= max_target_bytes;
+            let size_ok = |size: [u32; 2]| {
+                if layer.speculative() { size == bucket } else { size_fits(size, width, height, bucket) }
+            };
             let spare_fits =
-                |t: &super::Held| t.mipped == want_mipped && size_fits(t.size, width, height, bucket) && fits_cache_budget(t);
+                |t: &super::Held| t.mipped == want_mipped && size_ok(t.size) && fits_cache_budget(t);
             // An exact-bucket blurred/shaded target cannot be shrunk by `Move::Create` (which
             // allocates the same `bucket` and attaches the same scratch), so accept it as a
             // fallback; when another active cache is already committed (`active_caches > 1`),
@@ -505,7 +564,7 @@ impl Planner {
             let mut prev_size: Option<[u32; 2]> = None;
             while let Some(source) = self.slots[index] {
                 let held = pools.held(source);
-                if held.mipped == want_mipped && size_fits(held.size, width, height, bucket)
+                if held.mipped == want_mipped && size_ok(held.size)
                     && (fits_cache_budget(&held) || exact_bucket_fallback(&held))
                 {
                     if is_cached {
@@ -699,7 +758,7 @@ impl Planner {
             let later_mipped = target_mipped(bucket, plan[later].mips);
             later_mipped == mipped
                 && !self.slot_fits(later, width, height, bucket, later_mipped, pools)
-                && size_fits(size, width, height, bucket)
+                && if plan[later].speculative() { size == bucket } else { size_fits(size, width, height, bucket) }
         })
     }
 

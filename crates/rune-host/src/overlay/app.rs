@@ -63,6 +63,8 @@ use crate::window::DriverBridge;
     fn take_after_presented(&mut self) -> bool;
     /// Closes the `after_presented` queue and moves any queued callbacks into `rt`.
     fn close_after_presented(&mut self) -> bool;
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn sample_layer_present(&self) -> Option<(u64, super::options::LayerFeedback)>;
     /// Moves newly queued `OverlayHandle::after_committed` callbacks into this host's slot,
     /// returning their monotonic IDs.
     fn take_after_committed(&mut self) -> Vec<u64>;
@@ -191,11 +193,13 @@ impl<T: 'static> Drop for AfterHiddenSlot<T> {
 /// closes the shared queue on drop.
 #[doc(hidden)] pub struct AfterPresentedSlot<T: 'static> {
     #[doc(hidden)] pub shared: Arc<Shared<T>>,
+    #[cfg_attr(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(dead_code))]
+    #[doc(hidden)] pub observer: Option<super::options::LayerObserver<T>>,
 }
 
 impl<T: 'static> AfterPresentedSlot<T> {
-    #[doc(hidden)] pub fn new(shared: Arc<Shared<T>>) -> Self {
-        Self { shared }
+    #[doc(hidden)] pub fn new(shared: Arc<Shared<T>>, observer: Option<super::options::LayerObserver<T>>) -> Self {
+        Self { shared, observer }
     }
 
     fn enqueue_all(rt: &mut RuntimeCore, callbacks: Vec<AfterPresented<T>>) -> bool {
@@ -395,6 +399,12 @@ macro_rules! impl_overlay_app {
 
             fn has_poll(&self) -> bool {
                 self.rt.poll.is_some()
+            }
+
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+            fn sample_layer_present(&self) -> Option<(u64, $crate::overlay::options::LayerFeedback)> {
+                let (tag, resolved) = self.after_presented_slot.observer?;
+                Some((tag(&self.rt.state)?, resolved))
             }
 
             fn run_setup(&mut self, waker: Waker) {

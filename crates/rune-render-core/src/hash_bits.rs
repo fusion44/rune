@@ -138,6 +138,7 @@ pub struct LayerHazard {
     pub enclosing: Option<EnclosingLayerSig>,
     pub opacity_bits: u32,
     pub blur_bits: u32,
+    pub frost_bits: [u32; 2],
     pub blend: u8,
     pub turn_bits: Option<[u32; 10]>,
     pub free: bool,
@@ -164,6 +165,7 @@ impl LayerHazard {
             && self.enclosing == other.enclosing
             && self.opacity_bits == other.opacity_bits
             && self.blur_bits == other.blur_bits
+            && self.frost_bits == other.frost_bits
             && self.blend == other.blend
             && self.turn_bits == other.turn_bits
             && self.free == other.free

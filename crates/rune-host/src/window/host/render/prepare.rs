@@ -104,9 +104,10 @@ fn arm_window_part_damage(
     l.native.wayland_hdr10.resize(&gpu.device, size);
     let target_format = l.composition_target_format(srgb_blend);
     let view_format = (swap_format != l.config.format).then_some(swap_format);
-    #[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop")))]
+    // Linux `gles` swap-chain textures are wgpu handles without Rune's per-image view cache.
+    #[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"), not(all(target_os = "linux", feature = "gles"))))]
     let view = drawable.cached_view(view_format);
-    #[cfg(not(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"))))]
+    #[cfg(not(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"), not(all(target_os = "linux", feature = "gles")))))]
     let view = drawable.texture.create_view(&rune_gpu::TextureViewDescriptor {
         format: view_format,
         ..Default::default()
@@ -410,7 +411,9 @@ fn arm_window_part_damage(
                     copy_eligible,
                     l.compositor_paced_mailbox_preserving(),
                 );
-                #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
+                // Wgpu swap chains on Linux are clipped and expose no per-image preservation
+                // info, so `gles` stays on the fail-closed `NonPreserving` target below.
+                #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop"), not(feature = "gles")))]
                 let copy_target = damage::copy_ring_target_with_image(
                     drawable.swapchain_image_info(),
                     swap,
@@ -423,7 +426,7 @@ fn arm_window_part_damage(
                 );
                 #[cfg(not(any(
                     target_os = "windows",
-                    all(target_os = "linux", not(feature = "test-gpu-noop")),
+                    all(target_os = "linux", not(feature = "test-gpu-noop"), not(feature = "gles")),
                 )))]
                 let copy_target = damage::copy_ring_target_with_pacing(
                     l.surface.as_ref(),

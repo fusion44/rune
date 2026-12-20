@@ -207,11 +207,16 @@ pub(crate) const fn mip_sampler_anisotropy(backend: rune_gpu::Backend) -> u16 {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+type MipSampler = rune_gpu::SamplerDescriptor<'static>;
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+type MipSampler = rune_gpu::SamplerDescriptor;
+
 /// Returns the trilinear (optionally anisotropic) sampler descriptor used for mipped layer targets.
 #[inline]
 pub(crate) fn mip_sampler_descriptor(
     backend: rune_gpu::Backend,
-) -> rune_gpu::SamplerDescriptor<Option<&'static str>> {
+) -> MipSampler {
     rune_gpu::SamplerDescriptor {
         label: Some("layer trilinear mip"),
         address_mode_u: rune_gpu::AddressMode::ClampToEdge,

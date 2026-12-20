@@ -413,9 +413,16 @@ impl LayersRestSpare2FxExt for crate::Renderer {
                 fx.plan_guard = None;
                 fx.cache_render_pending.store(false, std::sync::atomic::Ordering::Relaxed);
             } else {
-                for slot in &mut fx.targets {
-                    if slot.as_ref().is_some_and(|t| t.cache.is_none()) {
-                        *slot = None;
+                let plan = &fx.plan;
+                for (index, slot) in fx.targets.iter_mut().enumerate() {
+                    let drop_target = slot.as_ref().is_some_and(|t| t.cache.is_none()
+                        || plan.get(index).is_some_and(|l| !l.visible() || l.shows_source()));
+                    if drop_target {
+                        if let Some(t) = slot.take()
+                            && let Some((node, _)) = t.cache
+                        {
+                            resident.remove(&node);
+                        }
                     } else if let Some(t) = slot.as_mut() {
                         if !t.cached_images.is_empty() {
                             if let Some((node, _)) = t.cache.take() {

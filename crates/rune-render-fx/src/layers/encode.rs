@@ -314,7 +314,15 @@ impl LayersEncodeFxExt for crate::Renderer {
                 if mip_degraded.is_degraded(index) && al.tiles.iter().any(|t| t.needs_render) { mip_degraded.mark_enclosing(&fx.plan, &fx.planner.dispositions, index); }
                 continue;
             }
-            let Some(target) = mip_guard::render_target_or_note_reused(fx, index, disposition, encode_mask.as_deref(), &mut mip_degraded) else { continue };
+            let target = mip_guard::render_target_or_note_reused(fx, index, disposition, encode_mask.as_deref(), &mut mip_degraded);
+            let Some(target) = target else {
+                if let Some(target) = fx.targets.get(index).and_then(Option::as_ref)
+                    && target.frost_pending(l)
+                {
+                    self.encode_frost(encoder, target.frost.as_ref().unwrap(), &mut recorded_targets);
+                }
+                continue;
+            };
             let rect = disposition.rect();
             let draw_view = target.shader.as_ref().filter(|s| s.active()).map_or(&target.view, |s| &s.view);
             self.layer_encode_passes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -366,6 +374,9 @@ impl LayersEncodeFxExt for crate::Renderer {
             if l.drop_shadow.is_some() {
                 self.encode_drop_shadow_blurs(encoder, index, target, &mut recorded_targets);
             }
+            if l.needs_frost() && let Some(frost) = &target.frost {
+                self.encode_frost(encoder, frost, &mut recorded_targets);
+            }
             if mip_guard::finalize_layer_mip_encode(fx, encoder, index, target, l.mips, &mut mip_degraded) {
                 mip_guard::record_target_sync(&self.layers.encode_tracker, &target.encode_sync, &mut recorded_targets);
             }
@@ -380,6 +391,18 @@ impl LayersEncodeFxExt for crate::Renderer {
             self.record_tiled_layer_reads(encoder);
         }
         !first && begin_ts.is_some()
+    }
+
+    fn encode_frost(&self, encoder: &mut rune_gpu::CommandEncoder, frost: &layer_blur::Frost,
+        recorded: &mut rune_alloc::SmallBuf<(Arc<TargetEncodeSync>, u64), 8>,
+    ) {
+        {
+            let fx = self.layers.fx.layers_ref().expect("prepared frost filter");
+            frost.encode(encoder, fx.blur.as_ref().expect("prepared frost filter"));
+        }
+        let seq = self.layers.encode_tracker.alloc_seq();
+        frost.sync.on_record(seq);
+        recorded.push((Arc::clone(&frost.sync), seq));
     }
 
     fn layer_composite_pipeline(&self, format: rune_gpu::TextureFormat) -> &rune_gpu::RenderPipeline {
@@ -436,7 +459,9 @@ impl LayersEncodeFxExt for crate::Renderer {
             }
             assert!(l.end < range.end, "draw_range must not split a layer scope");
             self.draw_plain(pass, format, cursor..l.begin, target, true, hook);
-            let disposition = fx.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip);
+            // A hidden capture composites nothing; a flat zero-mix capture draws its original
+            // primitives instead of quantizing the closed framebuffer through its intermediate.
+            let disposition = l.destination(fx.planner.dispositions.get(index).copied().unwrap_or(Disposition::Skip));
             if let (Disposition::Render { .. } | Disposition::Cached { .. }, Some(t)) = (disposition, &fx.targets[index]) {
                 let blend_mode = if !l.blend_mode.is_normal() {
                     l.blend_mode
@@ -755,6 +780,7 @@ pub(crate) trait LayersEncodeFxExt {
     fn validate_layer_range(&self, p0: &Range<u32>);
     fn draw_culled_layer_runs(&self, p0: &mut ActivePass<'_, '_>, p1: rune_gpu::TextureFormat, p2: &[Range<u32>], p3: &mut EffectBackdropHook<'_>, p4: &mut Vec<usize>);
     fn draw_culled_layer_runs_impl(&self, p0: &mut ActivePass<'_, '_>, p1: rune_gpu::TextureFormat, p2: &[Range<u32>], p3: &mut EffectBackdropHook<'_>, p4: &mut Vec<usize>);
+    fn encode_frost(&self, p0: &mut rune_gpu::CommandEncoder, p1: &layer_blur::Frost, p2: &mut rune_alloc::SmallBuf<(Arc<TargetEncodeSync>, u64), 8>);
 }
 
 impl LayersEncodePrivFxExt for crate::Renderer {

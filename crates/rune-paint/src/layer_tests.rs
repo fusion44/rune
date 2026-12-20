@@ -11,6 +11,25 @@ const CLIP: [f32; 4] = [10.0, 20.0, 110.0, 80.0]; // 100 x 60 -> half = 30.0
 const BOUNDS: [f32; 4] = [10.0, 20.0, 100.0, 60.0];
 
 #[test]
+fn frost_and_cache_hints_preserve_opacity_and_do_not_alias_scroll_fade_stops() {
+    let mut layer = Instance::begin_layer(BOUNDS, CLIP, LayerSpec { opacity: 0.6, ..Default::default() });
+    layer.params[3] = 1.0; // Marker tagged by the retained cache when closing the layer.
+    layer.set_layer_cache_ahead();
+    layer.set_layer_frost(0.75, 6.0, true);
+    assert_eq!(layer.layer_frost(), [0.75, 6.0]);
+    assert!(layer.layer_cache_ahead() && layer.layer_frost_ahead());
+    assert_eq!(layer.fill[3], 0.6);
+    layer.set_layer_frost(0.0, 6.0, false);
+    assert!(layer.layer_cache_ahead() && !layer.layer_frost_ahead());
+
+    let mut fade = layer.with_fade_stops([0.25, 0.8]);
+    assert_eq!(fade.layer_frost(), [0.0; 2]);
+    fade.set_layer_frost(1.0, 6.0, true);
+    assert_eq!(fade.layer_fade_stops(), Some([0.25, 0.8]));
+    assert!(!fade.layer_frost_ahead());
+}
+
+#[test]
 fn layout_sizes_and_defaults() {
     assert_eq!(size_of::<ClipCurve>(), 1);
     assert_eq!(align_of::<ClipCurve>(), 1);

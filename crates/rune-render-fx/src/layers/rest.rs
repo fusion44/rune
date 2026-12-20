@@ -159,6 +159,7 @@ impl LayersRestFxExt for crate::Renderer {
             fx.release_blur_pool();
             for t in fx.targets.iter_mut().flatten().chain(&mut fx.retained).chain(&mut fx.spare) {
                 t.blur = None;
+                t.drop_frost();
             }
         }
         if self.breakers.blur_atlas.working() {
@@ -560,11 +561,15 @@ impl LayersRestFxExt for crate::Renderer {
             let Some(t) = t else { continue };
             stats.targets += 1;
             stats.bytes += <Renderer as crate::layers::LayersFxExt>::target_bytes(t);
-            if matches!(fx.planner.dispositions.get(index), Some(Disposition::Render { .. })) && !t.skip_render
-            {
+            let source_pending = matches!(fx.planner.dispositions.get(index), Some(Disposition::Render { .. })) && !t.skip_render;
+            if source_pending {
                 stats.extra_passes += 1
                     + usize::from(t.shader.as_ref().is_some_and(element_shader::Scratch::active))
                     + t.blur.as_ref().map_or(0, layer_blur::Scratch::passes);
+            }
+            let l = &fx.plan[index];
+            if t.frost_pending(l) || (source_pending && l.needs_frost() && t.frost.is_some()) {
+                stats.extra_passes += 3;
             }
         }
         for t in &fx.retained {

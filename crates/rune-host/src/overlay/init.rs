@@ -116,6 +116,8 @@ impl OverlayCore {
             idle: true,
             runtime_idle: false,
             quiet: Default::default(),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+            layer_motion: Default::default(),
             turn_frame: Default::default(),
             clock: FrameClock::new(crate::time::now()),
             #[cfg(target_os = "macos")]
@@ -157,6 +159,7 @@ impl OverlayCore {
             frame_hold: Default::default(),
             on_materials: None,
             requested_renderer: crate::RendererKind::Gpu,
+            cache_budget: None,
             #[cfg(target_os = "windows")]
             cpu_layered_failed: false,
             compositor_override_logged: false,
@@ -170,6 +173,7 @@ impl OverlayCore {
             key_hold: keys::KeyHold::default(),
             after_hidden: after_hidden::AfterHiddenState::default(),
             after_presented: crate::frame::after_presented::AfterPresentedTracker::default(),
+            observed_presents: Default::default(),
             after_committed: committed::AfterCommittedState::default(),
             activation_tokens: requests::ActivationTokens::default(),
             outside_namespace: None,

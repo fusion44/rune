@@ -595,6 +595,13 @@ mod draw_ops {
             logical_range: Range<u32>,
             compact_range: Range<u32>,
         },
+        /// Whole-span GLES solid-rect shortcut drawing from `ChunkArena::buffer` at
+        /// `slot.offset + wide_range` with the `PINNED_SLOT_SOLID_RECT` pipeline.
+        SolidRect {
+            wide_range: Range<u32>,
+            #[cfg_attr(not(test), allow(dead_code))]
+            logical_range: Range<u32>,
+        },
     }
 
     /// Evaluates whether a chunk's compact glyph run can keep its SIMD32
@@ -625,8 +632,41 @@ mod draw_ops {
         block_bounds: &[LocalBounds],
         nodes: &[SpatialNode],
         cache: &mut Option<(u16, ResolvedSpatial)>,
+        solid_rect_bits: Option<&[u64]>,
         emit: &mut impl FnMut(ChunkDrawOp),
     ) {
+        #[cfg(target_os = "linux")]
+        if let Some(bits) = solid_rect_bits
+            && crate::variant::pinned::gles::solid_rect_span_bits(bits, seg.clone())
+        {
+            match chunk_cull {
+                ChunkCull::Skip => {}
+                ChunkCull::DrawAll => emit(ChunkDrawOp::SolidRect {
+                    wide_range: (seg.start - skipped_before)..(seg.end - skipped_before),
+                    logical_range: seg.clone(),
+                }),
+                ChunkCull::Blocks { single, cull } => {
+                    for_each_visible_span(
+                        seg.clone(),
+                        block_bounds,
+                        single,
+                        nodes,
+                        cull,
+                        cache,
+                        |vis| {
+                            emit(ChunkDrawOp::SolidRect {
+                                wide_range: (vis.start - skipped_before)
+                                    ..(vis.end - skipped_before),
+                                logical_range: vis,
+                            });
+                        },
+                    );
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop(solid_rect_bits);
         emit_culled_batch_runs(
             kinds,
             seg,
@@ -657,6 +697,7 @@ mod draw_ops {
         kinds: &[RunKind],
         span: Range<u32>,
         runs: &[CompactGlyphRun],
+        solid_rect_bits: Option<&[u64]>,
         pinned_ready: Option<[bool; variant::PINNED_SLOTS]>,
         is_lcd_pass: bool,
         force_split: bool,
@@ -683,6 +724,7 @@ mod draw_ops {
                 block_bounds,
                 nodes,
                 cache,
+                solid_rect_bits,
                 &mut emit,
             );
             return;
@@ -713,6 +755,7 @@ mod draw_ops {
                     block_bounds,
                     nodes,
                     cache,
+                    solid_rect_bits,
                     &mut emit,
                 );
             }
@@ -765,6 +808,7 @@ mod draw_ops {
                 block_bounds,
                 nodes,
                 cache,
+                solid_rect_bits,
                 &mut emit,
             );
         }

@@ -109,6 +109,8 @@ impl LayersPrepareFxExt for crate::Renderer {
             }
             self.sync_kept_layer_reuse(staging);
         }
+        #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+        super::retained_stack::prepare(self, device, staging, instances, has_layers && !layers_kept);
         self.sync_resident_caches(atlas.resident_caches_mut());
         self.sync_resident_cache_tiles(atlas.resident_cache_tiles_mut());
     }
@@ -268,6 +270,14 @@ impl LayersPrepareFxExt for crate::Renderer {
                 }
                 // One disposition per layer, and every change to the target pools it needs, decided on
                 // the pools as they are: `commit` then carries the moves out and `paint_layers` draws them.
+                // Speculation cannot evict other parked caches, including the tile pool.
+                // The retained tile reserve is conservative: visible claims keep their priority.
+                let inactive_tiles = if !fx.tiled.retained.is_empty() && fx.plan.iter().any(Layer::speculative) {
+                    let bytes = fx.tiled.retained.iter().map(|tile| {
+                        <crate::Renderer as super::fx_ext::LayersFxExt>::target_bytes(&tile.target)
+                    }).sum();
+                    (bytes, fx.tiled.retained.len())
+                } else { (0, 0) };
                 let pools = Pools { slots: &fx.targets, retained: &fx.retained, spare: &fx.spare, bpp };
                 fx.planner.decide_with_target_cap(
                     &fx.plan,
@@ -278,6 +288,7 @@ impl LayersPrepareFxExt for crate::Renderer {
                     isolate,
                     max_dim,
                     self.max_texture_dim,
+                    inactive_tiles,
                 );
                 // Release shared blur scratch before committing new targets when no layer needs scratch
                 // this frame (including Small-sigma-only frames) so peak residency stays tight.
@@ -404,7 +415,7 @@ impl LayersPrepareFxExt for crate::Renderer {
             } else {
                 &self.globals
             };
-            let (composite, composite_mip0) = super::filter::composite_bind_groups(device, &self.bind_layout, globals_buf, &self.spatial_buf, self.uber.outlines(), &self.atlas, &t.texture, &self.image_sampler, fx.mip_sampler.as_ref(), parent_proj);
+            let (composite, composite_mip0) = super::filter::composite_bind_groups(device, &self.bind_layout, globals_buf, &self.spatial_buf, self.uber.outlines(), t.composite_atlas(&self.atlas), &t.texture, &self.image_sampler, fx.mip_sampler.as_ref(), parent_proj);
             let t = fx.targets[index].as_mut().unwrap();
             t.composite = composite;
             t.composite_mip0 = composite_mip0;
@@ -443,9 +454,10 @@ impl LayersPrepareFxExt for crate::Renderer {
             debug_assert!(fx.planner.dispositions.iter().zip(&fx.targets)
                 .all(|(d, t)| t.is_some() == matches!(d, Disposition::Render { .. } | Disposition::Cached { .. })),
                 "only Render and Cached layers hold a target");
-            let pending_cache = fx.tiled.has_pending_renders() || fx.plan.iter().enumerate().any(|(i, _)| {
-                matches!(fx.planner.dispositions.get(i), Some(Disposition::Render { cache: Some(_), .. }))
-                    && fx.targets.get(i).is_some_and(Option::is_some)
+            let pending_cache = fx.tiled.has_pending_renders() || fx.plan.iter().enumerate().any(|(i, layer)| {
+                fx.targets.get(i).and_then(Option::as_ref).is_some_and(|t|
+                    matches!(fx.planner.dispositions.get(i), Some(Disposition::Render { cache: Some(_), .. }))
+                        || t.frost_pending(layer))
             });
             fx.cache_render_pending.store(pending_cache, std::sync::atomic::Ordering::Relaxed);
             fx.record_pages(&mut core.page_bindings, instances);
@@ -786,10 +798,13 @@ impl LayersPreparePrivFxExt for crate::Renderer {
             match disp {
                 Disposition::Skip | Disposition::Inline | Disposition::InlineCutout(_) | Disposition::Tiled { .. } | Disposition::ScrollFadeBlur { .. } | Disposition::BlurAtlas { .. } => {}
                 Disposition::Cached { rect, cache } => {
-                    let t = self.layers.fx.layers_mut().unwrap().targets[index].as_mut().expect("a claimed cache has its target");
-                    t.cache = cache;
-                    if cache.is_some() { t.last_used = stamp; }
-                    self.write_layer_quad(index, rect, true, ctx);
+                    {
+                        let t = self.layers.fx.layers_mut().unwrap().targets[index].as_mut().expect("a claimed cache has its target");
+                        t.cache = cache;
+                        if cache.is_some() { t.last_used = stamp; }
+                    }
+                    self.prepare_frost(device, index, ctx, false);
+                    if l.visible() && !l.shows_source() { self.write_layer_quad(index, rect, true, ctx); }
                 }
                 Disposition::Render { rect, cache } => {
                     let (slot, skip_render) = {
@@ -821,7 +836,8 @@ impl LayersPreparePrivFxExt for crate::Renderer {
                         }
                         fx.slabs.write_projection_cached(slot, rect, ctx, &mut self.layers.descriptor_commit);
                     }
-                    self.write_layer_quad(index, rect, false, ctx);
+                    self.prepare_frost(device, index, ctx, !skip_render);
+                    if l.visible() && !l.shows_source() { self.write_layer_quad(index, rect, false, ctx); }
                 }
             }
             #[cfg(any(test, feature = "test-hooks"))]
@@ -832,6 +848,29 @@ impl LayersPreparePrivFxExt for crate::Renderer {
     /// Builds and checks the pipelines this frame's layers need (`breaker`), and plans the frame
     /// without the ones the device refused or hasn't taken yet: a dissolve as source-over, a blur
     /// unblurred. Whether layers can isolate; when they can't, each group draws in its parent.
+    fn prepare_frost(&mut self, device: &rune_gpu::Device, index: usize, ctx: super::descriptor::DescriptorCtx, source_changed: bool) {
+        let Some(fx) = self.layers.fx.layers_mut() else { return };
+        let l = fx.plan[index];
+        let Some(t) = fx.targets[index].as_mut() else { return };
+        if l.frost[1] == 0.0 {
+            t.drop_frost();
+            return;
+        }
+        let mut allocated = 0;
+        if l.frost[0] > 0.0 || (l.frost_ahead && t.cache.is_some()) {
+            let size = t.content_size.map(|n| n as u32);
+            let additive = l.blend == Blend::PlusLighter;
+            if t.frost.as_ref().is_none_or(|f| !f.matches(size, l.frost[1], additive)) {
+                let pipe = fx.blur.as_ref().expect("prepared frost filter");
+                t.frost = Some(Box::new(layer_blur::Frost::new(device, pipe, &t.view, size, l.frost[1], additive)));
+                allocated = 2;
+                t.composite_parent = Some((0, 0));
+            }
+        }
+        if let Some(frost) = &mut t.frost { frost.check_source(ctx, source_changed); }
+        if allocated > 0 { fx.allocations += allocated; }
+    }
+
     fn check_layer_features(&mut self, device: &rune_gpu::Device) -> (bool, bool) {
         // Validate/compile any custom element shaders first: broken shaders fall back unshaded,
         // while pending shaders either fall back unshaded (default) or hide the layer until ready.
@@ -852,7 +891,7 @@ impl LayersPreparePrivFxExt for crate::Renderer {
         let has_cohort = !self.layers.blur_cohort.is_empty();
         let isolation = shown().any(|(index, _)| self.isolates(index)) || has_cohort;
         let plus_lighter = shown().any(|(_, l)| l.blend == Blend::PlusLighter);
-        let blur_wanted = shown().any(|(_, l)| l.blur > 0.0) || has_cohort;
+        let blur_wanted = shown().any(|(_, l)| l.blur > 0.0 || l.needs_frost()) || has_cohort;
         let blur = blur_wanted && super::hooks::shader_effects().is_some();
         debug_assert!(!blur_wanted || blur, "blur layer prepared without LAYER_SHADER_EFFECTS_HOOK registered");
         if !isolation && !plus_lighter && !blur && !self.breakers.checking() { return (false, false); }
@@ -868,7 +907,7 @@ impl LayersPreparePrivFxExt for crate::Renderer {
         if let Some(fx) = self.layers.fx.layers_mut() {
         for i in 0..fx.plan.len() {
             if !add { fx.plan[i].blend = Blend::SourceOver; }
-            if !blur { fx.plan[i].blur = 0.0; }
+            if !blur { fx.plan[i].blur = 0.0; fx.plan[i].frost = [0.0; 2]; }
             if !isolate {
                 if fx.plan[i].planned != Planned::Hidden {
                     let parent_hidden = fx.plan[i].parent.is_some_and(|p| fx.plan[p].planned == Planned::Hidden);
@@ -900,5 +939,6 @@ impl LayersPreparePrivFxExt for crate::Renderer {
 trait LayersPreparePrivFxExt {
     fn commit(&mut self, p0: &rune_gpu::Device);
     fn paint_layers(&mut self, p0: &rune_gpu::Device, p1: &rune_staging::Staging, p2: Option<[u32; 2]>, p3: Option<[u32; 2]>);
+    fn prepare_frost(&mut self, p0: &rune_gpu::Device, p1: usize, p2: super::descriptor::DescriptorCtx, p3: bool);
     fn check_layer_features(&mut self, p0: &rune_gpu::Device) -> (bool, bool);
 }

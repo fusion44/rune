@@ -14,6 +14,7 @@ use crate::native_surface::dmabuf_format::{
 use crate::native_surface::fence;
 use crate::native_surface::pipeline;
 use crate::native_surface::pipeline::completion::{OnRead, ReadWorker};
+use crate::native_surface::vk_abi as vk;
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -31,7 +32,7 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 struct DirectOpened {
     texture: rune_gpu::Texture,
-    raw_image: rune_gpu::vk::Image,
+    raw_image: vk::Image,
     aspects: BarrierAspects,
 }
 
@@ -63,15 +64,15 @@ pub(crate) struct Importer {
     has_external_semaphore_fd: bool,
     modifiers: DeviceModifiers,
     direct_opened: DmabufSlotRing<DmabufBuffer, DirectOpened>,
-    opened: VecDeque<(Weak<DmabufBuffer>, rune_gpu::Texture, rune_gpu::vk::Image, BarrierAspects)>,
+    opened: VecDeque<(Weak<DmabufBuffer>, rune_gpu::Texture, vk::Image, BarrierAspects)>,
     copies: Vec<CopyPool>,
     post: PostProcess,
     pending_copy: Option<rune_gpu::CommandEncoder>,
-    pending_sources: Vec<(rune_gpu::Texture, rune_gpu::vk::Image, BarrierAspects)>,
+    pending_sources: Vec<(rune_gpu::Texture, vk::Image, BarrierAspects)>,
     pending_batch: Vec<PendingCopy>,
-    pending_wait_sems: Vec<rune_gpu::vk::Semaphore>,
-    raw_images: Vec<(rune_gpu::vk::Image, BarrierAspects)>,
-    unique_images: Vec<(rune_gpu::vk::Image, BarrierAspects)>,
+    pending_wait_sems: Vec<vk::Semaphore>,
+    raw_images: Vec<(vk::Image, BarrierAspects)>,
+    unique_images: Vec<(vk::Image, BarrierAspects)>,
 }
 
 impl Drop for Importer {
@@ -90,12 +91,29 @@ impl Importer {
         if !device.features().contains(rune_gpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
             return Err("this GPU device doesn't import dmabufs".into());
         }
-        let queue_family_index = device
-            .try_graphics_queue_family()
-            .ok_or("dmabufs need Rune's Vulkan backend")?;
+        #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+        let (queue_family_index, has_queue_family_foreign, has_external_semaphore_fd) = (
+            device
+                .try_graphics_queue_family()
+                .ok_or("dmabufs need Rune's Vulkan backend")?,
+            device.has_queue_family_foreign(),
+            device.has_external_semaphore_fd(),
+        );
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        let (queue_family_index, has_queue_family_foreign, has_external_semaphore_fd) = {
+            // SAFETY: borrows wgpu-hal's Vulkan device only for read-only queue/extension queries.
+            let Some(hal) = (unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }) else {
+                return Err("dmabufs need wgpu's Vulkan backend".into());
+            };
+            let enabled = hal.enabled_device_extensions();
+            (
+                hal.queue_family_index(),
+                enabled.iter().any(|e| *e == c"VK_EXT_queue_family_foreign"),
+                enabled.iter().any(|e| *e == c"VK_KHR_external_semaphore_fd"),
+            )
+        };
         let external_queue_family =
-            ExternalQueueFamily::from_extension_support(device.has_queue_family_foreign());
-        let has_external_semaphore_fd = device.has_external_semaphore_fd();
+            ExternalQueueFamily::from_extension_support(has_queue_family_foreign);
         let modifiers = vulkan::query_device_modifiers(device);
         let reads = ReadWorker::spawn_device("rune-dmabuf-read", device.clone(), READ_TIMEOUT)
             .map_err(|e| format!("start the dmabuf read thread: {e}"))?;
@@ -485,7 +503,7 @@ impl Importer {
             buffer,
             plan,
             &desc,
-            rune_gpu::vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         )?;
         Ok(DirectOpened { texture, raw_image, aspects })
     }
@@ -495,7 +513,7 @@ impl Importer {
         &mut self,
         buffer: &Arc<DmabufBuffer>,
         plan: ImportPlan,
-    ) -> Result<(rune_gpu::Texture, rune_gpu::vk::Image, BarrierAspects), String> {
+    ) -> Result<(rune_gpu::Texture, vk::Image, BarrierAspects), String> {
         self.opened.retain(|(live, _, _, _)| live.strong_count() > 0);
         if let Some((_, texture, raw_image, aspects)) =
             self.opened.iter().find(|(live, _, _, _)| std::ptr::eq(live.as_ptr(), Arc::as_ptr(buffer)))
@@ -512,11 +530,11 @@ impl Importer {
             buffer,
             plan,
             &desc,
-            rune_gpu::vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
         )?;
         self.opened.push_back((Arc::downgrade(buffer), texture.clone(), raw_image, aspects));
         let bytes =
-            |opened: &VecDeque<(Weak<DmabufBuffer>, rune_gpu::Texture, rune_gpu::vk::Image, BarrierAspects)>| {
+            |opened: &VecDeque<(Weak<DmabufBuffer>, rune_gpu::Texture, vk::Image, BarrierAspects)>| {
                 opened.iter().filter_map(|(b, _, _, _)| b.upgrade()).map(|b| b.bytes()).sum::<u64>()
             };
         while self.opened.len() > OPENED

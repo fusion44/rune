@@ -545,7 +545,12 @@ impl PresentDamage {
 /// Bridge into the vendored `wgpu-hal` Vulkan incremental-present hooks
 /// (`wgpu_hal::vulkan::Surface::{presents_rects, set_present_rects}`), using the `without_patch`
 /// trait fallback so downstream workspaces without `[patch.crates-io]` still compile and stay whole.
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[allow(unsafe_code)]
+#[path = "wgpu_present.rs"]
+#[doc(hidden)] pub mod vulkan_present;
+
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))))]
 #[doc(hidden)] pub mod vulkan_present {
     #[doc(hidden)] pub fn presents_rects(surface: &rune_gpu::Surface<'_>) -> bool {
         surface.presents_rects()

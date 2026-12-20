@@ -231,6 +231,9 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
         let mut in_cache = pinh.in_cache();
         let has_own_shader = n.vis.cold.get().is_some_and(|vc| vc.shader.is_some());
         let wants_cache = allow_cache && n.vis_flags.cache();
+        let frost = (!self.host.renderer_kind.is_cpu()).then(|| self.cache_frost(n)).flatten();
+        let frosting = frost.is_some_and(|v| v > 0.0);
+        let cache_ahead = n.vis.cache_ahead && !self.host.renderer_kind.is_cpu();
         if wants_cache && self.paint.spatial.has_open() {
             self.spill_active_spatial();
         }
@@ -238,7 +241,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
             self.check_node_cache_cold(
                 i, s, now, p.blur, pinh_clips, r, w, h, sc, scale_target, m, effective_opacity,
                 dissolve, is_flight, has_own_shader, has_screen_units, own_turn.is_none(),
-                node_turn, vp, *clip, active_cache.is_none(), &mut skip_paint,
+                node_turn, vp, *clip, active_cache.is_none(), frost, cache_ahead, &mut skip_paint,
             )
         } else {
             false
@@ -340,7 +343,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
         }
         let blend_mode_isolate = !own_blend_mode.is_normal() && outer_node_layer.is_none();
         let shader_isolate = has_own_shader && effective_opacity > 0.001 && w > 0.0 && h > 0.0;
-        *isolate |= open_cache || rounded_isolate || shader_isolate || blend_mode_isolate;
+        *isolate |= open_cache || frosting || rounded_isolate || shader_isolate || blend_mode_isolate;
         let (soft_fade_isolate, text_fade_isolate) = if visible && effective_opacity > 0.001 {
             if spatial::has_nonzero_fade(*fade) {
                 self.check_soft_fade_isolate_cold(i, r, r_exact, w, h, sc, pmod.group, next, *clip, *fade, *fade_origin)
@@ -365,7 +368,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
             (false, false)
         };
         *isolate |= soft_fade_isolate || text_fade_isolate;
-        let own_layer_is_non_opacity = p.blur > 0.0 || dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || text_fade_isolate || shader_isolate || blend_mode_isolate;
+        let own_layer_is_non_opacity = frosting || p.blur > 0.0 || dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || text_fade_isolate || shader_isolate || blend_mode_isolate;
         let mut effect_emitted = false;
         let n = self.tree.node(i);
         if !own_layer_is_non_opacity
@@ -381,7 +384,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
         }
         if !paint_visible_alpha || !clip_non_empty { *isolate = false; open_cache = false; }
         let mut o = if *isolate { 1.0 } else { (paint_own * pmod.paint_opacity).clamp(0.0, 1.0) };
-        let non_opacity_except_blur = dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || text_fade_isolate || shader_isolate || blend_mode_isolate;
+        let non_opacity_except_blur = frosting || dissolve || additive_parent || open_cache || rounded_isolate || soft_fade_isolate || text_fade_isolate || shader_isolate || blend_mode_isolate;
         let folded_turn = presence_blur::try_fold_turn_layer(
             &mut self.instances, layers, i, skip_paint, *isolate, gpu_presence_k, p.blur, p.blur * sc * s,
             paint_own * pmod.paint_opacity, non_opacity_except_blur, effect_emitted, blur_hole,
@@ -404,7 +407,7 @@ impl PaintBuildLayersCoreExt for RuntimeCore {
                     had_outer_round, own_round, hit_clip, rounded_isolate, soft_fade_isolate,
                     text_fade_isolate, shader_isolate, blend_mode_isolate, own_blend_mode,
                     own_layer_filter: iso_layer_filter, own_layer_mips: iso_layer_mips,
-                    ds_absorbs_opacity, open_cache,
+                    ds_absorbs_opacity, open_cache, frost, cache_ahead,
                 },
                 clip, fade, fade_origin, rounded, &mut layer_round, &mut in_cache, &mut skip_paint,
                 layers, active_cache,

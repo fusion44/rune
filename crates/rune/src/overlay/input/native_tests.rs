@@ -300,6 +300,8 @@ impl<T: 'static> crate::overlay::OverlayApp for TestOverlayApp<'_, T> {
     fn close_after_hidden(&mut self) {}
     fn take_after_presented(&mut self) -> bool { false }
     fn close_after_presented(&mut self) -> bool { false }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    fn sample_layer_present(&self) -> Option<(u64, crate::overlay::options::LayerFeedback)> { None }
     fn take_after_committed(&mut self) -> Vec<u64> { Vec::new() }
     fn close_after_committed(&mut self) -> Vec<u64> { Vec::new() }
     fn deliver_after_committed(&mut self, _id: u64, _outcome: crate::CommittedOutcome) -> bool { false }

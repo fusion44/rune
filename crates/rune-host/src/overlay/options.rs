@@ -230,7 +230,12 @@ pub struct OverlayOptions {
     /// Requires a key-taking [`KeyPolicy`]; off by default. `OverlayHandle::set_inhibit_shortcuts`
     /// changes it later.
     pub inhibit_shortcuts: bool,
-    /// Wayland layer-shell with [`KeyPolicy::Exclusive`]: release exclusive keyboard interactivity
+    /// With [`KeyPolicy::OnDemand`] on a Wayland layer, hold keyboard focus while an editor
+    /// uses text-input-v3, so tapping a non-keyboard layer such as an OSK cannot interrupt it.
+    /// Off by default. Blur, release, hide or a stall release ends the hold.
+    pub hold_keys_for_ime: bool,
+    /// Wayland layer-shell with [`KeyPolicy::Exclusive`] or [`Self::hold_keys_for_ime`]:
+    /// release exclusive keyboard interactivity
     /// if unread input waits for about 2 s without an event-loop turn (never while a secure field
     /// holds keyboard focus). On by default (`true`). Set to `false` for prompts that must never
     /// hand keyboard focus back to another client while shown; when `false`, no watchdog thread is
@@ -252,6 +257,7 @@ impl Default for OverlayOptions {
             xwayland_input: false,
             inhibit_idle: false,
             inhibit_shortcuts: false,
+            hold_keys_for_ime: false,
             release_keys_on_stall: true,
         }
     }
@@ -270,6 +276,9 @@ pub enum WaylandSurface {
     /// Never falls back to XWayland, a toplevel, or an ordinary window.
     SessionLock,
 }
+
+#[doc(hidden)] pub type LayerFeedback = fn(u64, Option<crate::PresentedOutcome>);
+#[doc(hidden)] pub type LayerObserver<T> = (fn(&T) -> Option<u64>, LayerFeedback);
 
 /// Description and configuration for a standalone transparent overlay surface.
 ///
@@ -296,6 +305,7 @@ pub struct OverlaySpec<T: 'static> {
     pub on_created: Option<Box<dyn FnMut(OverlayCreated)>>,
     #[doc(hidden)] pub on_availability: Option<fn(&mut T, crate::Availability, &mut crate::Tx)>,
     #[doc(hidden)] pub poll: Option<fn(&mut T, f64, &mut crate::Tx) -> bool>,
+    pub(super) layer_observer: Option<LayerObserver<T>>,
     #[doc(hidden)] pub compositor: Option<Box<dyn crate::compose::Compositor<T>>>,
     #[doc(hidden)] pub setup: Option<fn(&mut T, crate::Waker)>,
     #[doc(hidden)] pub runtime: crate::app::RuntimeConfig<T>,
@@ -324,6 +334,7 @@ pub struct OverlaySpec<T: 'static> {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     #[doc(hidden)] pub rest_after: std::time::Duration,
     #[doc(hidden)] pub renderer: crate::RendererKind,
+    pub(super) cache_budget: Option<u64>,
     #[doc(hidden)] pub pointer_edge: PointerEdgePolicy,
     #[doc(hidden)] pub sizing: crate::ContentSizing,
     #[doc(hidden)] pub min_size: Option<(f32, f32)>,

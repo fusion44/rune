@@ -15,6 +15,7 @@ fn held_of(size: [u32; 2], mips: bool, cache: Option<(u64, u64)>, last_used: u64
     HeldTarget(super::super::Held {
         size,
         bytes: target_base_bytes(size, 4, mipped),
+        frost_bytes: 0,
         cache,
         last_used,
         content: [0.0; 2],
@@ -40,6 +41,9 @@ fn layer_of(w: f32, h: f32, mips: bool, cache: Option<(u64, u64)>) -> Layer {
         filter: crate::LayerFilter::Linear,
         mips,
         blur: 0.0,
+        frost: [0.0; 2],
+        cache_ahead: false,
+        frost_ahead: false,
         blur_atlas: false,
         shader: None,
         mask: None,

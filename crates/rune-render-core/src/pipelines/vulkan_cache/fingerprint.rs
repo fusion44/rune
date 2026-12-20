@@ -172,6 +172,8 @@ pub(super) fn current_shader_fingerprint_for_tier(tier: VulkanCacheTier) -> &'st
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 pub(super) fn backend_device_props(adapter: &rune_gpu::Adapter) -> (u32, u32, [u8; 16]) {
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    use rune_gpu::AdapterExt as _;
     adapter.pipeline_cache_props()
 }
 

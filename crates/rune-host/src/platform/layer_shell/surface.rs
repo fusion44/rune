@@ -300,7 +300,11 @@ impl LayerSurface {
     /// deliver; otherwise focus follows the compositor's `enter`.
     pub fn request_keys(&mut self) -> bool {
         let Some(layer) = self.role.layer().cloned() else { return false };
-        let mode = keyboard::interactivity(self.options.keys, layer.version(), true);
+        let mode = if self.state.ime_holds_keys {
+            keyboard::Interactivity::Exclusive
+        } else {
+            keyboard::interactivity(self.options.keys, layer.version(), true)
+        };
         if mode == keyboard::Interactivity::None { return false; }
         self.set_key_interactivity(layer, wayland_interactivity(mode), mode == keyboard::Interactivity::Exclusive);
         self.restore_shortcuts_inhibit_on_key_request();
@@ -318,6 +322,7 @@ impl LayerSurface {
     pub fn release_keys(&mut self) -> bool {
         let Some(layer) = self.role.layer().cloned() else { return false };
         if !keyboard::can_request_keys(self.options.keys, layer.version()) { return false; }
+        self.state.ime_holds_keys = false;
         self.set_key_interactivity(layer, KeyboardInteractivity::None, false);
         self.queue.flush().ok();
         self.state.step_repeat(repeat::Event::Stop);
@@ -396,8 +401,21 @@ impl LayerSurface {
     /// Synchronizes `zwp_text_input_v3` enablement and cursor rectangle with `step`.
     pub fn sync_ime(&mut self, step: crate::input::host_events::ImeStep) -> Option<crate::Ime> {
         if self.is_ending() { return None; }
+        let mut keys_changed = false;
+        if self.options.hold_keys_for_ime && self.options.keys == crate::KeyPolicy::OnDemand
+            && self.state.text_input.is_some()
+            && let Some(allowed) = step.set_allowed
+            && self.state.ime_holds_keys != allowed
+            && let Some(layer) = self.role.layer().cloned()
+            && layer.version() >= 4
+        {
+            self.state.ime_holds_keys = allowed;
+            let mode = if allowed { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand };
+            self.set_key_interactivity(layer, mode, allowed);
+            keys_changed = true;
+        }
         let (sent, ime) = self.state.sync_text_input(step);
-        if sent { self.flush_checked(); }
+        if sent || keys_changed { self.flush_checked(); }
         ime
     }
 
@@ -576,6 +594,7 @@ impl LayerSurface {
         if !self.state.readiness.closed()
             && self.key_watchdog.as_ref().is_some_and(key_watchdog::KeyWatchdog::take_released)
         {
+            self.state.ime_holds_keys = false;
             // Reconcile keyboard focus after a stall release so compositors that emit no
             // `wl_keyboard.leave` still deliver blur to the overlay when the loop resumes.
             self.state.step_repeat(repeat::Event::Stop);

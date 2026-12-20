@@ -225,7 +225,6 @@ impl FrameHost for OverlayFrame<'_> {
 #[inline]
 fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
     if overlay.core.poll_terminal_gpu_loss(overlay.app) { return Gate::Skip; }
-    let timer = !overlay.core.quiet.step(frame::QuietEvent::FrameStarts).is_empty();
     overlay.core.poll_pending_layer(overlay.app);
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     overlay.core.sync_layer_drop_interest(overlay.app.rt());
@@ -301,6 +300,9 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
             let scale = layer_resize_scale(overlay.app.rt());
             overlay.core.rescale(overlay.app, &gpu, scale);
         }
+        if !overlay.prewarm && !changes.frame_done.is_empty() {
+            overlay.core.layer_poll_ready(overlay.app.rt());
+        }
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     overlay.core.poll_wayland_backdrop(overlay.app.rt_mut());
@@ -327,6 +329,10 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
     #[cfg(target_os = "macos")]
     if !overlay.prewarm { overlay.core.sync_occlusion(overlay.app); }
     overlay.core.tick_frame_hold(crate::time::now());
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    let motion_pending = overlay.core.layer_motion == frame::LayerMotion::Pending;
+    #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    let motion_pending = false;
     let mut bypass_layer_frame = false;
     if !overlay.prewarm && overlay.core.after_committed.has_waiting_commit() {
         if cfg!(target_os = "macos") && overlay.core.presence.occluded() {
@@ -371,7 +377,7 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
         } else {
             overlay.core.awaiting_layer_frame() || overlay.core.wayland_resize.is_pending()
         },
-        dirty: overlay.core.dirty
+        dirty: overlay.core.dirty || motion_pending
             || overlay.app.rt().has_input_waiting()
             || (!overlay.prewarm && overlay.app.rt().has_pending_after_presented())
             || waiting_commit,
@@ -403,6 +409,9 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
         frame::Turn::Draw => if !overlay.prewarm { overlay.core.backoff_step(crate::window::BackoffEvent::Lapsed); },
     }
     let urgent = overlay.app.rt_mut().take_urgent_frame();
+    let timer = !overlay.core.quiet.step(frame::QuietEvent::FrameStarts).is_empty();
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    let motion_only = overlay.core.layer_motion.take(&mut overlay.core.dirty);
     // Win11 compositor-clock pacing gates 1 present per vblank tick BEFORE checking `slot`
     // so skipped wakes never touch the swap-chain semaphore, while `slot` bounds GPU queue depth.
     // A lost GPU never signals its waitable object, so clear any wait and let `acquire` drop it.
@@ -464,7 +473,7 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
     // drawable nor a display tick when it draws what's on screen. The link, stopped, would
     // draw it at once anyway (`defers_start`).
     let quiet = overlay.core.quiet.presented().is_some()
-        && timer && !overlay.prewarm && !overlay.app.has_compositor()
+        && timer && !motion_pending && !overlay.prewarm && !overlay.app.has_compositor()
         && !overlay.app.rt().has_pending_input()
         && !overlay.app.rt().has_pending_after_presented()
         && renderer.srgb_blend() == overlay.app.rt().srgb_blend()
@@ -478,6 +487,30 @@ fn gate(overlay: &mut OverlayFrame<'_>) -> Gate {
     let quiet = quiet && !live.materials.native();
     if quiet {
         return Gate::QuietTimer;
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    if motion_only && !urgent && !overlay.prewarm && overlay.core.idle && overlay.core.presence.shown()
+        && matches!(live.backing, Backing::Layer(_)) && live.presented_once && live.alpha.is_none()
+        && overlay.core.quiet.presented().is_some() && !overlay.app.has_compositor()
+        && !overlay.core.after_presented.has_pending_wayland_presentation()
+        && overlay.core.gpu.as_ref().is_some_and(|g| !g.is_lost())
+        && !overlay.core.app_woken.as_ref().is_some_and(crate::window::WakeGate::is_pending)
+        && !overlay.app.rt().has_dirty_versioned_shape()
+        && renderer.srgb_blend() == overlay.app.rt().srgb_blend()
+    {
+        // Unlike a quiet timer, normal input samples passive shape revisions. Step even
+        // when AwaitingFrame already dispatched the handlers without a drawable.
+        let fade_stops = renderer.fade_stops();
+        let info = step_runtime(overlay);
+        if let (Some(presented), Some(live)) = (overlay.core.quiet.presented(), overlay.core.surface.live())
+            && frame::LayerMotion::unchanged(presented, overlay.app.rt(), &live.config, info.animating, fade_stops)
+        {
+            overlay.more = overlay.core.unchanged_frame(overlay.app);
+            return Gate::Skip;
+        }
+        if let Some(live) = overlay.core.surface.live_mut() { live.settle(); }
+        overlay.core.meter.redraw(true);
+        return Gate::PreStepped(info);
     }
     // Claim display pacing before any step when not deferring a quiet timer frame, matching
     // `window/host/draw.rs` so a Wait never discards a frame `quiet_step` already stepped.

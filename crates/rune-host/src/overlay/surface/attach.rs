@@ -125,7 +125,13 @@ impl OverlayCore {
                 .filter(|gpu| gpu.device.features().contains(crate::gpu::experimental::filter(features) & gpu.adapter.features()))
                 .map(|gpu| (gpu, true))
         });
-        let reused = pooled.and_then(|(gpu, translucent)| make(&gpu.instance).filter(|s| crate::render::translucency::serves(&gpu, s, features, translucent)).map(|s| (gpu, s)));
+        let reused = pooled.and_then(|(gpu, translucent)| {
+            // Wayland EGL may expose only Opaque. Reuse its display-bound device for other
+            // layer surfaces with the normal opaque fallback.
+            #[cfg(target_os = "linux")]
+            let translucent = translucent && !(matches!(&backing, Backing::Layer(_)) && gpu.backend() == rune_gpu::Backend::Gl);
+            make(&gpu.instance).filter(|s| crate::render::translucency::serves(&gpu, s, features, translucent)).map(|s| (gpu, s))
+        });
         let logical = self.at.size;
         let srgb_blend = app.rt().srgb_blend();
         // Layer-shell overlays gate every present on `wl_surface.frame` (`layer.request_frame()`
@@ -359,6 +365,7 @@ impl OverlayCore {
         crate::platform::macos::pin_contents_top_left(&surface, self.macos_color_space, crate::window::wide_color_space_of(&config));
         let target_format = crate::window::blend_target(config.format, rt.srgb_blend());
         crate::window::rebuild_renderer_core(&gpu.device, &mut renderer, target_format, rt);
+        if let Some(bytes) = self.cache_budget { renderer.set_cache_budget(bytes); }
         self.renderer = Some(renderer);
         if !reused_renderer {
             rt.invalidate_text_atlas();

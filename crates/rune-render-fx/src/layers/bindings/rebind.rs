@@ -101,7 +101,7 @@ impl LayersBindingsRebindFxExt for crate::Renderer {
             };
             let (composite, composite_mip0) = super::super::filter::composite_bind_groups(
                 device, &self.bind_layout, globals_buf, &self.spatial_buf, self.uber.outlines(),
-                &self.atlas, &t.texture, &self.image_sampler, fx.mip_sampler.as_ref(), parent_proj,
+                t.composite_atlas(&self.atlas), &t.texture, &self.image_sampler, fx.mip_sampler.as_ref(), parent_proj,
             );
             if let Some(t) = fx.targets.get_mut(index).and_then(Option::as_mut) {
                 t.composite = composite;
@@ -131,7 +131,7 @@ impl LayersBindingsRebindFxExt for crate::Renderer {
                 device, layout, globals, spatial, outlines, atlas, stand_in, sampler,
                 slabs.projection_binding(t.slab_slot.index()),
             );
-            let (composite, composite_mip0) = super::super::filter::composite_bind_groups(device, layout, globals, spatial, outlines, atlas, &t.texture, sampler, mip_sampler, None);
+            let (composite, composite_mip0) = super::super::filter::composite_bind_groups(device, layout, globals, spatial, outlines, t.composite_atlas(atlas), &t.texture, sampler, mip_sampler, None);
             t.composite = composite;
             t.composite_mip0 = composite_mip0;
             t.composite_parent = Some((0, 0));
@@ -208,7 +208,7 @@ impl LayersBindingsRebindFxExt for crate::Renderer {
             );
             if t.composite_parent.is_some() {
                 let (composite, composite_mip0) = super::super::filter::composite_bind_groups(
-                    device, layout, globals, spatial, outlines, atlas, &t.texture, sampler, mip_sampler, None,
+                    device, layout, globals, spatial, outlines, t.composite_atlas(atlas), &t.texture, sampler, mip_sampler, None,
                 );
                 t.composite = composite;
                 t.composite_mip0 = composite_mip0;

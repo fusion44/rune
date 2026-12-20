@@ -102,6 +102,8 @@ pub mod webgpu;
 pub mod wgsl_hooks;
 #[cfg(all(test, feature = "wgsl-compiler"))]
 mod wgsl_hooks_tests;
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+mod wgpu_backend;
 
 pub use backend::GpuBackend;
 pub use backend::describe as describe_gpu;
@@ -117,6 +119,7 @@ pub use compact_wide_color::{
     CompactWideColorFormat, set_surface_compact_wide_color, surface_compact_wide_color,
     texture_compact_wide_color,
 };
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 pub use bundle::{
     RenderBundle, RenderBundleDepthStencil, RenderBundleDescriptor, RenderBundleEncoder,
     RenderBundleEncoderDescriptor,
@@ -124,10 +127,19 @@ pub use bundle::{
 pub use memory::GpuMemoryPolicy;
 pub use mipmap::{MipmapError, MipmapGenerator, generate_mipmaps};
 pub use purgeable::{PurgeableState, set_texture_purgeable, supports_purgeable_textures};
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 pub use types::*;
 /// Concrete [`types::RequestAdapterOptions`] bound to the active backend's [`Surface`], matching
 /// the two-lifetime signature of `wgpu::RequestAdapterOptions<'a, 'b>`.
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 pub type RequestAdapterOptions<'a, 'b> = types::RequestAdapterOptions<&'a Surface<'b>>;
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+pub use wgpu_backend::*;
+/// Rune-owned pure data types not defined by `wgpu` that remain part of the Linux `gles` surface.
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+pub use types::{
+    DeviceKey, EXTERNAL_TEXTURE_PARAMS_BYTES, ExternalTextureParams, PastPresentationTiming,
+};
 #[cfg(all(target_vendor = "apple", feature = "metal-backend", not(feature = "test-gpu-noop")))]
 pub use metal::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};
 #[cfg(all(target_vendor = "apple", feature = "metal-backend", not(feature = "test-gpu-noop")))]
@@ -136,9 +148,9 @@ pub use metal::exports::*;
 pub use dx12::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};
 #[cfg(all(target_os = "windows", not(feature = "test-gpu-noop")))]
 pub use dx12::exports::*;
-#[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop")))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"), not(all(target_os = "linux", feature = "gles"))))]
 pub use vulkan::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};
-#[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop")))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(feature = "test-gpu-noop"), not(all(target_os = "linux", feature = "gles"))))]
 pub use vulkan::exports::*;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use webgpu::exports::{CommandEncoderDescriptor, ExternalTextureDescriptor, TextureDescriptor};

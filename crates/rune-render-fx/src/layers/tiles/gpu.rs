@@ -9,7 +9,7 @@ use rune_core::HashMap;
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use super::super::plan::{Disposition, Layer, Planned, bucket_of, is_scissor_clip, rect_of};
+use super::super::plan::{Describe, Disposition, Layer, Planned, bucket_of, is_scissor_clip, rect_of};
 use super::super::{Layers, LayersFxSlotExt as _, MAX_RETAINED_TARGETS, Target, slab};
 use super::resize::{layer_can_inline_on_resize, layer_is_plain_tileable};
 use super::{
@@ -102,6 +102,7 @@ pub fn scope_is_tileable(
             && c.blend_mode.is_normal()
             && !c.isolated
             && c.blur == 0.0
+            && c.frost[0] == 0.0
             && c.fade[3] == 0
             && is_scissor_clip(c.clip, c.fade)
             && c.turn.is_none()
@@ -276,7 +277,7 @@ impl LayersTilesGpuFxExt for crate::Renderer {
             return out;
         };
         let has_oversized = fx.plan.iter().any(|l| {
-            if l.planned != Planned::Inline || l.cache.is_none() {
+            if l.planned != Planned::Inline || l.cache.is_none() || l.speculative() || l.frost[1] > 0.0 {
                 return false;
             }
             let (bucket, w, h) = bucket_of(rect_of(l.edges));
@@ -290,12 +291,12 @@ impl LayersTilesGpuFxExt for crate::Renderer {
         let mut used_count = 0usize;
         for l in &fx.plan {
             let r = rect_of(l.edges);
-            if r[2] == 0.0 || r[3] == 0.0 || l.planned != Planned::Inline {
+            if r[2] == 0.0 || r[3] == 0.0 || l.planned != Planned::Inline || l.speculative() {
                 continue;
             }
             let Some(key) = l.cache else { continue };
             if let Some(t) = fx.retained.iter().find(|t| t.cache == Some(key)) {
-                let tb = Self::target_bytes(t);
+                let tb = l.cache_hit_bytes(t.held(), bpp);
                 if used_bytes.saturating_add(tb) <= budget && used_count < MAX_RETAINED_TARGETS {
                     used_bytes += tb;
                     used_count += 1;
@@ -318,7 +319,7 @@ impl LayersTilesGpuFxExt for crate::Renderer {
             })
             .collect();
         for (index, l) in fx.plan.iter().enumerate() {
-            if l.planned != Planned::Inline {
+            if l.planned != Planned::Inline || l.speculative() || l.frost[1] > 0.0 {
                 continue;
             }
             let Some((node, sig)) = l.cache else { continue };

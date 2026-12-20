@@ -439,7 +439,12 @@ impl Missed {
 /// Bridge into the vendored `wgpu-hal` Vulkan one-shot acquire-timeout cap
 /// (`wgpu_hal::vulkan::Surface::set_next_acquire_timeout`), using the `without_patch` trait
 /// fallback so downstream workspaces without `[patch.crates-io]` fail closed instead of blocking.
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[allow(unsafe_code)]
+#[path = "wgpu_acquire_timeout.rs"]
+mod vulkan_acquire_timeout;
+
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))))]
 #[allow(unsafe_code)]
 mod vulkan_acquire_timeout {
     #[doc(hidden)] pub fn set(surface: &rune_gpu::Surface<'_>, timeout: Option<std::time::Duration>) -> bool {

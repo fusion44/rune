@@ -323,6 +323,8 @@ impl LayersScanReusePrivFxExt for crate::Renderer {
                 r[2],
                 r[3],
                 hash_bits::f32_bits(child.blur),
+                hash_bits::f32_bits(child.frost[0]),
+                hash_bits::f32_bits(child.frost[1]),
                 u32::from(child.blend == Blend::PlusLighter)
                     | (u32::from(child.blend_mode.as_u8()) << 1),
             ];

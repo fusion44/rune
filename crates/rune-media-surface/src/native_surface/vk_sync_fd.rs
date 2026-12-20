@@ -5,7 +5,7 @@
 
 use crate::native_surface::dmabuf_barrier::{AccessMask, BarrierSpec, ImageLayout, PipelineStage};
 use crate::native_surface::fence::{WaitStep, poll_sync_fd};
-use rune_gpu::vk;
+use crate::native_surface::vk_abi as vk;
 use std::os::fd::{AsRawFd, OwnedFd};
 
 fn vk_layout(layout: ImageLayout) -> vk::ImageLayout {
@@ -100,14 +100,38 @@ pub(crate) fn encode_barrier_cb(
     }
     let mut encoder =
         device.create_command_encoder(&rune_gpu::CommandEncoderDescriptor { label: Some(label) });
-    // SAFETY: `encoder` is fresh and unlocked; every entry in `images` is a live single-mip,
-    // single-layer `VkImage` belonging to `device` with a spec-valid aspect mask.
-    let recorded = unsafe {
-        encoder.with_raw_vk_cmd(|raw_dev, cmd| {
-            encode_barrier_into(raw_dev, cmd, spec, images);
-        })
-    }
-    .is_some();
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    let recorded = {
+        // SAFETY: `encoder` is fresh and unlocked; every entry in `images` is a live single-mip,
+        // single-layer `VkImage` belonging to `device` with a spec-valid aspect mask.
+        unsafe {
+            encoder.with_raw_vk_cmd(|raw_dev, cmd| {
+                encode_barrier_into(raw_dev, cmd, spec, images);
+            })
+        }
+        .is_some()
+    };
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    let recorded = {
+        // SAFETY: borrows wgpu-hal's Vulkan device only to record a barrier into the fresh encoder.
+        let Some(hal_device) = (unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }) else {
+            return None;
+        };
+        let raw_device = hal_device.raw_device();
+        let mut recorded = false;
+        // SAFETY: `encoder` is fresh and is used exclusively through `as_hal_mut`; every entry in
+        // `images` is a live single-mip, single-layer `VkImage` on `raw_device` with a
+        // spec-valid aspect mask.
+        unsafe {
+            encoder.as_hal_mut::<rune_gpu::hal::api::Vulkan, _, _>(|hal_enc| {
+                if let Some(hal_enc) = hal_enc {
+                    encode_barrier_into(raw_device, hal_enc.raw_handle(), spec, images);
+                    recorded = true;
+                }
+            });
+        }
+        recorded
+    };
     recorded.then(|| encoder.finish())
 }
 
@@ -141,33 +165,72 @@ pub(crate) fn import_sync_file_semaphore(
     fd: OwnedFd,
     missing_vulkan_err: &str,
 ) -> Result<vk::Semaphore, String> {
-    let raw_device = device
-        .try_raw_vk_device()
-        .ok_or_else(|| missing_vulkan_err.to_string())?;
-    // SAFETY: creates a plain binary `VkSemaphore` with default flags on `raw_device`.
-    let semaphore = unsafe { raw_device.create_semaphore(&vk::SemaphoreCreateInfo::default()) }
-        .map_err(|e| format!("create sync_file wait semaphore: {e}"))?;
-    let raw_fd = fd.as_raw_fd();
-    let info = vk::ImportSemaphoreFdInfoKHR {
-        semaphore,
-        flags: vk::SemaphoreImportFlags::TEMPORARY,
-        handle_type: vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD,
-        fd: raw_fd,
-        ..Default::default()
-    };
-    // SAFETY: `semaphore` is a fresh binary semaphore on `raw_device` and `raw_fd` is a live
-    // `OwnedFd`; `VK_KHR_external_semaphore_fd` is verified enabled by the caller.
-    match unsafe { raw_device.import_semaphore_fd(&info) } {
-        Ok(()) => {
-            // Vulkan now owns `raw_fd`; release `OwnedFd` without closing it.
-            std::mem::forget(fd);
-            Ok(semaphore)
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        let raw_device = device
+            .try_raw_vk_device()
+            .ok_or_else(|| missing_vulkan_err.to_string())?;
+        // SAFETY: creates a plain binary `VkSemaphore` with default flags on `raw_device`.
+        let semaphore = unsafe { raw_device.create_semaphore(&vk::SemaphoreCreateInfo::default()) }
+            .map_err(|e| format!("create sync_file wait semaphore: {e}"))?;
+        let raw_fd = fd.as_raw_fd();
+        let info = vk::ImportSemaphoreFdInfoKHR {
+            semaphore,
+            flags: vk::SemaphoreImportFlags::TEMPORARY,
+            handle_type: vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD,
+            fd: raw_fd,
+            ..Default::default()
+        };
+        // SAFETY: `semaphore` is a fresh binary semaphore on `raw_device` and `raw_fd` is a live
+        // `OwnedFd`; `VK_KHR_external_semaphore_fd` is verified enabled by the caller.
+        match unsafe { raw_device.import_semaphore_fd(&info) } {
+            Ok(()) => {
+                // Vulkan now owns `raw_fd`; release `OwnedFd` without closing it.
+                std::mem::forget(fd);
+                Ok(semaphore)
+            }
+            Err(e) => {
+                drop(fd);
+                // SAFETY: `semaphore` was never submitted to any queue.
+                unsafe { raw_device.destroy_semaphore(semaphore) };
+                Err(format!("import sync_file fence semaphore: {e}"))
+            }
         }
-        Err(e) => {
-            drop(fd);
-            // SAFETY: `semaphore` was never submitted to any queue.
-            unsafe { raw_device.destroy_semaphore(semaphore) };
-            Err(format!("import sync_file fence semaphore: {e}"))
+    }
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: borrows wgpu-hal's Vulkan device only for creating/importing a semaphore.
+        let Some(hal) = (unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }) else {
+            return Err(missing_vulkan_err.to_string());
+        };
+        let raw_device = hal.raw_device();
+        let instance = hal.shared_instance().raw_instance();
+        // SAFETY: creates a plain binary `VkSemaphore` with default flags on `raw_device`.
+        let semaphore = unsafe { raw_device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }
+            .map_err(|e| format!("create sync_file wait semaphore: {e}"))?;
+        let raw_fd = fd.as_raw_fd();
+        let info = vk::ImportSemaphoreFdInfoKHR {
+            semaphore,
+            flags: vk::SemaphoreImportFlags::TEMPORARY,
+            handle_type: vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD,
+            fd: raw_fd,
+            ..Default::default()
+        };
+        let ext = rune_gpu::ash::khr::external_semaphore_fd::Device::new(instance, raw_device);
+        // SAFETY: `semaphore` is a fresh binary semaphore on `raw_device` and `raw_fd` is a live
+        // `OwnedFd`; `VK_KHR_external_semaphore_fd` is enabled by the wgpu-hal Vulkan device.
+        match unsafe { ext.import_semaphore_fd(&info) } {
+            Ok(()) => {
+                // Vulkan now owns `raw_fd`; release `OwnedFd` without closing it.
+                std::mem::forget(fd);
+                Ok(semaphore)
+            }
+            Err(e) => {
+                drop(fd);
+                // SAFETY: `semaphore` was never submitted to any queue.
+                unsafe { raw_device.destroy_semaphore(semaphore, None) };
+                Err(format!("import sync_file fence semaphore: {e}"))
+            }
         }
     }
 }
@@ -177,8 +240,16 @@ pub(crate) fn stage_wait_semaphores(queue: &rune_gpu::Queue, semaphores: &[vk::S
     if semaphores.is_empty() {
         return;
     }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
     for &sem in semaphores {
         queue.add_vk_wait_semaphore(sem, None, vk::PipelineStageFlags::ALL_COMMANDS);
+    }
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    // SAFETY: borrows wgpu-hal's Vulkan queue only to stage waits for the next submission.
+    if let Some(hal) = unsafe { queue.as_hal::<rune_gpu::hal::api::Vulkan>() } {
+        for &sem in semaphores {
+            hal.add_wait_semaphore(sem, None, vk::PipelineStageFlags::ALL_COMMANDS);
+        }
     }
 }
 
@@ -188,10 +259,20 @@ pub(crate) fn destroy_semaphores(device: &rune_gpu::Device, semaphores: Vec<vk::
     if semaphores.is_empty() {
         return;
     }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
     if let Some(raw_device) = device.try_raw_vk_device() {
         for sem in semaphores {
             // SAFETY: caller guarantees `sem` was either never submitted or its submission finished.
             unsafe { raw_device.destroy_semaphore(sem) };
+        }
+    }
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    // SAFETY: borrows wgpu-hal's Vulkan device only to destroy finished semaphores.
+    if let Some(hal) = unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() } {
+        let raw_device = hal.raw_device();
+        for sem in semaphores {
+            // SAFETY: caller guarantees `sem` was either never submitted or its submission finished.
+            unsafe { raw_device.destroy_semaphore(sem, None) };
         }
     }
 }

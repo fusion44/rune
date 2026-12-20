@@ -75,6 +75,7 @@ impl Renderer {
                     }
                     if l.cache.is_some()
                         || l.blur > 0.0
+                        || l.frost[0] > 0.0
                         || l.turn.is_some()
                         || l.shader.is_some()
                         || l.mask.is_some()

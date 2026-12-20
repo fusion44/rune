@@ -13,6 +13,7 @@ pub(crate) mod reuse;
 pub(super) fn instance_needs_layer_shaders(i: &Instance) -> bool {
     i.kind() == Some(Kind::Layer)
         && (layer_blur::sigma(i.params[2]) > 0.0
+            || { let frost = i.layer_frost(); frost[0] > 0.0 || (i.params[3] == 1.0 && i.layer_frost_ahead() && frost[1] > 0.0) }
             || i.params[3] == LAYER_MASK_PARAM
             || i.params[3] == LAYER_MOTION_BLUR_PARAM
             || i.params[3] == LAYER_SCROLL_FADE_BLUR_PARAM
@@ -519,9 +520,13 @@ impl LayersScanPrivFxExt for crate::Renderer {
                 planned
             };
             let parent_free = parent.is_some_and(|p| fx.plan[p].free);
-            let free = turn.is_some() || parent_free;
+            // Ancestor clips belong on the cached composite. A child isolating inside the
+            // raster needs its full source, including when that raster is outside the viewport.
+            let parent_cache = parent.filter(|&p| fx.plan[p].cache.is_some());
+            let free = turn.is_some() || parent_free || parent_cache.is_some();
             let frame = if free {
                 let outer = match parent {
+                    Some(p) if Some(p) == parent_cache => fx.plan[p].edges,
                     Some(p) if parent_free => fx.plan[p].frame,
                     _ => {
                         let support = parent.map_or(0.0, |p| fx.plan[p].support);
@@ -554,7 +559,7 @@ impl LayersScanPrivFxExt for crate::Renderer {
             } else {
                 planned
             };
-            let limit = if parent_free { NO_CLIP } else { limit };
+            let limit = if parent_free || parent_cache.is_some() { NO_CLIP } else { limit };
             fx.stack.push(fx.plan.len());
             fx.plan.push(Layer {
                 begin: index as u32,
@@ -577,6 +582,9 @@ impl LayersScanPrivFxExt for crate::Renderer {
                 filter: i.layer_filter(),
                 mips: i.layer_mips(),
                 blur,
+                frost: i.layer_frost(),
+                cache_ahead: i.layer_cache_ahead(),
+                frost_ahead: cache.is_some() && i.layer_frost_ahead(),
                 blur_atlas: false,
                 shader,
                 mask,
@@ -690,7 +698,7 @@ impl LayersScanPrivFxExt for crate::Renderer {
                 [0.0; 4]
             };
             l.vis = vis;
-            if vis[2] <= vis[0] || vis[3] <= vis[1] {
+            if !l.visible() && !l.cache_ahead {
                 l.planned = Planned::Hidden;
             }
             if l.cache.is_some() {
@@ -702,7 +710,7 @@ impl LayersScanPrivFxExt for crate::Renderer {
             } else {
                 l.edges = vis;
             }
-            let mut edges = if l.planned == Planned::Hidden {
+            let mut edges = if l.planned == Planned::Hidden || !l.visible() {
                 [0.0; 4]
             } else {
                 match l.turn {

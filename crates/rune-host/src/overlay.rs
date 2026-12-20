@@ -489,6 +489,8 @@ impl Backing {
     /// After the last frame the runtime asked for no other; only the compositor animates.
     #[doc(hidden)] pub runtime_idle: bool,
     #[doc(hidden)] pub quiet: frame::Quiet,
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    #[doc(hidden)] pub layer_motion: frame::LayerMotion,
     /// Whether this event-loop turn already stepped or missed a frame (`frame::TurnFrame`).
     #[doc(hidden)] pub turn_frame: frame::TurnFrame,
     #[doc(hidden)] pub clock: FrameClock,
@@ -585,6 +587,7 @@ impl Backing {
         allow(dead_code)
     )]
     #[doc(hidden)] pub wayland_resize: sizing::WaylandResize,
+    #[doc(hidden)] pub cache_budget: Option<u64>,
     /// Declarative content-sizing mode and optional `(min_size, max_size)` bounds.
     #[doc(hidden)] pub sizing: sizing::SizingConfig,
     /// Wayland layer-shell layer choice, exclusive zone, and full-edge spanning.
@@ -596,6 +599,7 @@ impl Backing {
     #[doc(hidden)] pub after_hidden: after_hidden::AfterHiddenState,
     /// In-flight one-shot `Tx::after_presented` / `OverlayHandle::after_presented` batches.
     #[doc(hidden)] pub after_presented: crate::frame::after_presented::AfterPresentedTracker,
+    #[doc(hidden)] pub observed_presents: after_presented::ObservedPresents,
     /// In-flight one-shot `OverlayHandle::after_committed` batches.
     #[doc(hidden)] pub after_committed: committed::AfterCommittedState,
     /// In-flight non-blocking `OverlayHandle::activation_token` requests.

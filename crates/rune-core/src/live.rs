@@ -439,6 +439,7 @@ pub enum Property {
     HeightFrac,
     Width,
     Height,
+    CacheFrost,
 }
 impl Property {
     /// A colour: it moves paint only, never geometry.

@@ -208,10 +208,10 @@ fn sync_layer_ime_cancels_native_compose_on_programmatic_focus_move_without_disa
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
 #[test]
-fn surface_input_cancel_cancels_active_drag_without_clicking_and_allows_next_tap() {
+fn layer_touch_cancel_aborts_drag_or_tap_and_allows_next_tap() {
     use super::super::{AppSpec, Overlay, OverlayOptions, OverlaySpec, Presence};
-    use crate::platform::layer_shell::Input;
-    use crate::{Drag, OverlayInput, Phase, col};
+    use crate::platform::{layer_shell::Input, layer_shell_machine::touch::Sample};
+    use crate::{Drag, OverlayInput, Phase, TouchPhase::{Cancelled, Ended, Moved, Started}, col};
 
     #[derive(Default)]
     struct S {
@@ -242,32 +242,205 @@ fn surface_input_cancel_cancels_active_drag_without_clicking_and_allows_next_tap
     overlay.rt.set_viewport(app.size, 1.0);
     overlay.rt.frame(0.0);
 
-    // 1. Touch down + drag + compositor cancel delivers one cancelled Up and no click.
-    for ev in [Input::Move(20.0, 20.0), Input::Button(true), Input::Move(70.0, 20.0)] {
-        overlay.surface_input(ev);
+    let touch = |phase, x, y, time| Input::Touch(Sample { id: 1, phase, x, y, time, last: matches!(phase, Ended | Cancelled) });
+    for event in [touch(Started, 20., 20., 0.), touch(Moved, 70., 20., 0.016)] {
+        overlay.surface_input(event);
     }
     overlay.rt.frame(0.0);
-    overlay.surface_input(Input::Cancel);
+    overlay.surface_input(touch(Cancelled, 70., 20., 0.016));
     overlay.rt.frame(0.0);
-    assert_eq!(overlay.rt.state.drag_ups, [true], "Input::Cancel must cancel an active drag");
-    assert_eq!(overlay.rt.state.presses, 0, "Input::Cancel must not fire on_press");
-    assert!(overlay.rt.pointer().is_none(), "Input::Cancel must clear pointer hover");
+    assert_eq!(overlay.rt.state.drag_ups, [true], "a compositor cancel must cancel the drag");
+    assert_eq!(overlay.rt.state.presses, 0, "a compositor cancel must not fire on_press");
     assert!(!overlay.rt.pressing());
 
     // 2. Cancelled press on a plain button does not fire on_press.
-    overlay.surface_input(Input::Move(20.0, 90.0));
-    overlay.surface_input(Input::Button(true));
+    overlay.surface_input(touch(Started, 20., 90., 0.));
     overlay.rt.frame(0.0);
-    overlay.surface_input(Input::Cancel);
+    overlay.surface_input(touch(Cancelled, 20., 90., 0.));
     overlay.rt.frame(0.0);
     assert_eq!(overlay.rt.state.btn_presses, 0, "cancelled button touch must not click");
 
     // 3. A subsequent normal tap after cancel succeeds cleanly.
-    for ev in [Input::Move(20.0, 90.0), Input::Button(true), Input::Button(false), Input::Leave] {
+    for ev in [touch(Started, 20., 90., 0.), touch(Ended, 20., 90., 0.020)] {
         overlay.surface_input(ev);
     }
     overlay.rt.frame(0.0);
     assert_eq!(overlay.rt.state.btn_presses, 1, "subsequent tap after cancel must still click");
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[test]
+fn layer_touch_pan_moves_and_coasts_instead_of_clicking_the_row() {
+    use super::super::{AppSpec, Overlay, OverlayOptions, OverlaySpec, Presence};
+    use crate::platform::{layer_shell::Input, layer_shell_machine::touch::Sample};
+    use crate::{OverlayInput, ScrollSpec, TouchPhase::{Ended, Moved, Started}, col};
+
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().size(200., 200.).scroll(ScrollSpec::default())
+            .children((0..40).map(|i| el().key(format!("row-{i}")).w_full().h(40.)
+                .on_press(|taps: &mut u32| *taps += 1)))
+    }
+    let app = AppSpec::new("layer-scroll", (200., 200.), || 0u32, view);
+    let spec = OverlaySpec::new("layer-scroll", app.size, view)
+        .options(OverlayOptions { input: OverlayInput::All, ..Default::default() });
+    let (mut overlay, _) = Overlay::new(spec, 0u32, &app);
+    overlay.presence = Presence::Shown { occluded: false };
+    overlay.rt.set_viewport(app.size, 1.);
+    overlay.rt.frame(0.);
+    let y = |overlay: &Overlay<u32>| overlay.rt.presented("row-0").unwrap().0[1];
+    let touch = |phase, y, time| Input::Touch(Sample { id: 1, phase, x: 100., y, time, last: phase == Ended });
+    let initial = y(&overlay);
+    overlay.surface_input(touch(Started, 160., 0.));
+    overlay.surface_input(touch(Moved, 130., 0.016));
+    overlay.surface_input(touch(Moved, 100., 0.032));
+    overlay.rt.frame(0.016);
+    let held = y(&overlay);
+    assert!((initial - held - 60.).abs() < 1., "touch did not pan the layer viewport");
+    overlay.surface_input(touch(Ended, 100., 0.034));
+    for _ in 0..8 { overlay.rt.frame(0.016); }
+    assert!(y(&overlay) < held - 15., "the pan lost its input velocity on release");
+    assert_eq!(overlay.rt.state, 0);
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[test]
+fn layer_touch_pinch_survives_either_lift_order_and_does_not_eat_the_next_tap() {
+    use super::super::{AppSpec, Overlay, OverlayOptions, OverlaySpec, Presence};
+    use crate::platform::{layer_shell::Input, layer_shell_machine::touch::{self, Event}};
+    use crate::{GesturePhase, OverlayInput};
+
+    #[derive(Default)]
+    struct S { scale: f32, pinches: u32, taps: u32 }
+    fn view(_: &S, _: &mut Cx<S>) -> El {
+        el().size(200., 120.).hit().touch_drags_at_once()
+            .on_drag(|_: &mut S, _, _| {})
+            .on_magnify(|s: &mut S, event, _| {
+                match event.phase {
+                    GesturePhase::Began => s.scale = 1.,
+                    GesturePhase::Moved => s.scale *= 1. + event.delta,
+                    GesturePhase::Ended if !event.cancelled && s.scale < 0.8 => s.pinches += 1,
+                    GesturePhase::Ended => {}
+                }
+                true
+            })
+            .on_press(|s: &mut S| s.taps += 1)
+    }
+    let app = AppSpec::new("layer-pinch", (200., 120.), S::default, view);
+    let spec = OverlaySpec::new("layer-pinch", app.size, view)
+        .options(OverlayOptions { input: OverlayInput::All, ..Default::default() });
+    let (mut overlay, _) = Overlay::new(spec, S::default(), &app);
+    overlay.presence = Presence::Shown { occluded: false };
+    overlay.rt.set_viewport(app.size, 1.);
+    overlay.rt.frame(0.);
+    let mut contacts = touch::State::default();
+    for (i, [first, second]) in [[1, 2], [2, 1]].into_iter().enumerate() {
+        for event in [
+            Event::Down { id: 1, x: 40., y: 60., time: 0 },
+            Event::Down { id: 2, x: 160., y: 60., time: 4 },
+            Event::Motion { id: 1, x: 75., y: 60., time: 15 },
+            Event::Motion { id: 2, x: 125., y: 60., time: 16 },
+            Event::Up { id: first, time: 30 },
+            Event::Up { id: second, time: 35 },
+            Event::Down { id: 3, x: 100., y: 60., time: 50 },
+            Event::Up { id: 3, time: 76 },
+        ] {
+            touch::step(&mut contacts, event, |sample| overlay.surface_input(Input::Touch(sample)));
+            overlay.rt.frame(0.);
+        }
+        assert_eq!(overlay.rt.state.pinches, i as u32 + 1);
+        assert_eq!(overlay.rt.state.taps, i as u32 + 1);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[test]
+fn resting_layer_motion_delivers_drag_with_or_without_an_outstanding_callback() {
+    use super::super::{AppSpec, Overlay, OverlaySpec, Presence, frame::LayerMotion};
+    use crate::platform::layer_shell::Input;
+    use crate::{Color, Drag, Haptic, Phase};
+
+    #[derive(Default)]
+    struct Bar { moves: u32, paint_move: bool, capture: bool }
+    fn view(s: &Bar, _: &mut Cx<Bar>) -> El {
+        el().key("bar").size(128.0, 40.0).hit()
+            .fill(if s.paint_move { Color::BLACK } else { Color::WHITE })
+            .on_drag(|s: &mut Bar, drag: &mut Drag, tx| {
+                if drag.phase == Phase::Move {
+                    s.moves += 1;
+                    tx.haptic(Haptic::Selection);
+                    if s.capture { tx.capture_frame(|_: &mut Bar, _, _| {}); }
+                }
+                if s.paint_move { tx.instant(); } else { tx.live_only(); }
+            })
+    }
+
+    let app = AppSpec::new("bar", (128.0, 40.0), Bar::default, view);
+    let (mut overlay, _) = Overlay::new(OverlaySpec::new("bar", app.size, view), Bar::default(), &app);
+    overlay.presence = Presence::Shown { occluded: false };
+    overlay.rt.set_viewport(app.size, 1.0);
+    overlay.rt.set_system_reduced_motion(true);
+    overlay.rt.frame(0.0);
+    overlay.surface_input(Input::Move(5.0, 10.0));
+    overlay.surface_input(Input::Button(true));
+    overlay.rt.frame(0.0);
+    let cfg = rune_gpu::SurfaceConfiguration {
+        usage: rune_gpu::TextureUsages::RENDER_ATTACHMENT, format: rune_gpu::TextureFormat::Bgra8UnormSrgb,
+        width: 128, height: 40, present_mode: rune_gpu::PresentMode::AutoVsync, desired_maximum_frame_latency: 2,
+        alpha_mode: rune_gpu::CompositeAlphaMode::PreMultiplied, view_formats: vec![], color_space: Default::default(),
+    };
+    let mut snapshot = None;
+    crate::window::Presented::record(&mut snapshot, &overlay.rt, &cfg, false);
+    let snapshot = snapshot.unwrap();
+    let fades = overlay.rt.fade_stops();
+    overlay.layer_motion = LayerMotion::Resting;
+
+    for (i, awaiting) in [false, true, false, false].into_iter().enumerate() {
+        overlay.rt.state.capture = i == 2;
+        overlay.rt.state.paint_move = i == 3;
+        overlay.dirty = false;
+        overlay.idle = true;
+        overlay.surface_input(Input::Move(30.0 + 10.0 * i as f32, 10.0));
+        if awaiting {
+            overlay.layer_frame_pending = true;
+            overlay.advance();
+            assert!(!overlay.rt.has_pending_input(), "handlers run before the frame callback");
+            overlay.layer_frame_pending = false;
+        }
+        let core = &mut overlay.core;
+        assert!(core.layer_motion.take(&mut core.dirty), "draining input must not lose its draw reason");
+        let step = overlay.step_runtime_frame(crate::time::now(), false, false, false);
+        assert_eq!(overlay.rt.state.moves, (i + 1) as u32, "each motion delivered exactly once");
+        assert_eq!(LayerMotion::unchanged(&snapshot, overlay.rt.core(), &cfg, step.animating, fades), i < 2);
+        if i == 2 {
+            assert_eq!(overlay.rt.core_mut().take_frame_captures().len(), 1, "the capture needs a real draw");
+        }
+        if i == 0 {
+            assert_eq!(overlay.rt.take_haptics(), [Haptic::Selection]);
+            assert!(!LayerMotion::unchanged(&snapshot, overlay.rt.core(), &cfg, true, fades), "keep animation frames");
+            overlay.rt.core_mut().host.overlay_fit = Some((128.0, 50.0));
+            assert!(!LayerMotion::unchanged(&snapshot, overlay.rt.core(), &cfg, false, fades), "apply a pending fit");
+            overlay.rt.core_mut().host.overlay_fit = None;
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[test]
+fn resting_layer_motion_never_cancels_an_independent_redraw() {
+    use super::super::frame::LayerMotion;
+
+    let mut dirty = false;
+    let mut first = LayerMotion::Unavailable;
+    first.observe(&mut dirty);
+    assert!(dirty && !first.take(&mut dirty));
+
+    for dirty_before_motion in [false, true] {
+        let mut motion = LayerMotion::Resting;
+        dirty = dirty_before_motion;
+        motion.observe(&mut dirty);
+        dirty = true; // configure or another source, including while awaiting wl_callback.done
+        assert!(!motion.take(&mut dirty) && dirty);
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]

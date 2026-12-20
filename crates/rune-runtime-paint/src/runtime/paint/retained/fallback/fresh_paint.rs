@@ -67,6 +67,7 @@ impl PaintRetainedFallbackFreshPaintCoreExt for RuntimeCore {
                 || root_non_rect_clip
                 || !node.vis.cutouts.is_empty()
                 || blocking_scroll_fade
+                || (j == root_idx && node.scroll_edges.stretch())
                 || (j > root_idx && node.vis_flags.raise())
                 || (j == root_idx && node.vis_flags.cache())
                 || (node.ime_cursor() && app_ime)

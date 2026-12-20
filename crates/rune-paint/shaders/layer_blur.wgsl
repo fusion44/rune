@@ -30,7 +30,7 @@ fn sample_zero(p: vec2<f32>) -> vec4<f32> {
     // used texel centres then attenuating the edge implements bilinear zero extension exactly.
     let edge = clamp(p + 0.5, vec2(0.0), vec2(1.0)) * clamp(u.config.xy + 0.5 - p, vec2(0.0), vec2(1.0));
     let uv = clamp(p, vec2(0.5), u.config.xy - 0.5) / vec2<f32>(textureDimensions(source));
-    return textureSampleLevel(source, linear, uv, 0.0) * edge.x * edge.y;
+    return textureSampleLevel(source, linear, uv, 0.0) * select(edge.x * edge.y, 1.0, u.mapping.z > 0.0);
 }
 
 fn bounded_load(p: vec2<i32>) -> vec4<f32> {

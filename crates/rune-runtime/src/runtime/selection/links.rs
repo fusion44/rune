@@ -752,6 +752,7 @@ impl RuntimeCore {
                 let accessible_name = crate::runtime::semantic::hooks::inline_link_accessible_name(spec, n.input.as_deref(), l);
                 elements.push(ElementInfo {
                     backdrop_blur: 0.0, stuck: 0.0, stuck_xy: [0.0; 2],
+                    cache_frost: 0.0,
                     material_fallback: false,
                     effective_fill: None,
                     border_color: None,

@@ -3,6 +3,102 @@ use super::tests::{near, pixels, rgba};
 use crate::{Color, Cx, El, Env, Live, Runtime, el};
 
 #[test]
+fn retained_frost_reuses_rasters_during_motion_and_invalidates_changed_content() {
+    type State = (Live<f32>, bool);
+    fn view((progress, red): &State, _: &mut Cx<State>) -> El {
+        let ink = if *red { Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } } else { Color::WHITE };
+        el().size(64.0, 32.0).fill(Color::BLACK)
+            .live_cache_frost(progress.smooth(crate::Spring::new(0.3, 0.0)))
+            .child(el().absolute(0.0, 0.0).size(32.0, 32.0).fill(ink))
+    }
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let dst = Offscreen::new(&gpu.device, 64, 32);
+    let mut ren = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let bpp = u64::from(ren.layer_format().block_copy_size(None).unwrap());
+    let progress = Live::new(0.0);
+    let mut rt = Runtime::new((progress.clone(), false), view, (64.0, 32.0), Env::new(true, 1.0));
+    let mut draw = |rt: &mut Runtime<State>, dt| {
+        rt.frame(dt);
+        ren.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (64, 32));
+        let stats = ren.layer_stats();
+        let px = pixels(&gpu, &ren, &dst);
+        let line = (16 * 64 + 34) * 4;
+        let sample: [u8; 4] = px[line..line + 4].try_into().unwrap();
+        (stats, sample)
+    };
+    let (sharp, black) = draw(&mut rt, 0.0);
+    assert_eq!((sharp.extra_passes, black), (1, [0, 0, 0, 255]));
+    let key = rt.instances[0].uv;
+    let [_, _, w, h] = rt.instances[0].rect;
+    let quarter = |v: f32| u64::from((v as u32).div_ceil(4));
+    progress.set(1.0);
+    let (warm, moving) = draw(&mut rt, 0.05);
+    assert_eq!(rt.instances[0].uv.map(f32::to_bits), key.map(f32::to_bits));
+    assert_eq!(warm.extra_passes, 3, "the running frost spring must not recapture its source");
+    assert_eq!(warm.bytes - sharp.bytes, quarter(w) * quarter(h) * bpp * 2);
+    let (hit, later) = draw(&mut rt, 0.05);
+    assert_eq!((hit.extra_passes, hit.allocations), (0, warm.allocations));
+    assert!(later[0] > moving[0]);
+    rt.update(|s, tx| { s.1 = true; tx.instant(); });
+    let (changed, red) = draw(&mut rt, 0.05);
+    assert_eq!(changed.extra_passes, 4);
+    assert!(red[0] > 0 && red[1] == 0 && red[2] == 0, "stale white frost: {red:?}");
+    rt.set_system_reduced_transparency(true);
+    let (reduced, plain) = draw(&mut rt, 0.05);
+    assert_eq!((reduced.extra_passes, reduced.bytes, plain), (0, sharp.bytes, black));
+}
+
+#[test]
+fn cache_ahead_survives_visible_rest_and_leaves_closed_pixels_unchanged() {
+    type State = (bool, bool, Live<f32>);
+    fn view((visible, ahead, amount): &State, _: &mut Cx<State>) -> El {
+        let ink = Color { r: 0.29, g: 0.64, b: 0.37, a: 0.71 };
+        let panel = el().absolute(8.0, if *visible { 4.0 } else { 40.0 })
+            .size(32.0, 24.0).fill(ink)
+            .child(el().absolute(0.0, 0.0).size(16.0, 24.0).fill(Color::WHITE));
+        el().size(48.0, 32.0).fill(Color::BLACK).child(if *ahead {
+            panel.cache_ahead().live_cache_frost_ahead(amount)
+        } else {
+            panel
+        })
+    }
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let dst = Offscreen::new(&gpu.device, 48, 32);
+    let mut ren = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let amount = Live::new(0.0);
+    let env = Env::new(true, 1.0);
+    let mut rt = Runtime::new((false, true, amount.clone()), view, (48.0, 32.0), env);
+    let draw = |rt: &mut Runtime<State>, ren: &mut Renderer| {
+        rt.frame(0.0);
+        ren.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, (48, 32));
+        (ren.layer_stats(), pixels(&gpu, ren, &dst))
+    };
+    let (prepared, hidden) = draw(&mut rt, &mut ren);
+    assert_eq!(prepared.extra_passes, 4, "capture and all three filters run while hidden");
+    assert!(hidden.chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+    rt.rest();
+    {
+        let core = rt.core_mut();
+        ren.give_back(false, &mut core.text.atlas.resident_caches, &core.images);
+    }
+    rt.update(|s, tx| { s.0 = true; tx.instant(); });
+    let (parked, closed) = draw(&mut rt, &mut ren);
+    let mut reference = Runtime::new((true, false, amount.clone()), view, (48.0, 32.0), env);
+    let mut plain = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    assert_eq!(closed, draw(&mut reference, &mut plain).1, "zero mix draws the original primitives");
+    assert_eq!(parked.extra_passes, 0);
+    amount.set(1.0);
+    let (opened, frost) = draw(&mut rt, &mut ren);
+    assert_ne!(frost, closed);
+    assert_eq!((opened.extra_passes, opened.allocations), (0, prepared.allocations));
+    rt.update(|s, tx| { s.0 = false; tx.instant(); });
+    assert_eq!(draw(&mut rt, &mut ren).1, hidden);
+    let core = rt.core_mut();
+    ren.give_back(true, &mut core.text.atlas.resident_caches, &core.images);
+    assert!(core.text.atlas.resident_caches.is_empty());
+}
+
+#[test]
 fn cache_matches_uncached_at_rest_and_skips_rerasterize_on_ancestor_live_offset() {
     type State = (bool, Live<[f32; 2]>);
     fn crisp_view(s: &State, _: &mut Cx<State>) -> El {

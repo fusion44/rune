@@ -538,6 +538,7 @@ fn slice_byte_len(slice: &crate::BufferSlice<'_>) -> BufferAddress {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 fn device_error_hub(device: &crate::Device) -> Option<Arc<ErrorHub>> {
     match_backend!(
         metal => Some(device.error_hub()),
@@ -548,6 +549,7 @@ fn device_error_hub(device: &crate::Device) -> Option<Arc<ErrorHub>> {
     )
 }
 
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 impl BundleTarget for crate::RenderPass<'_> {
     type Pipeline = crate::RenderPipeline;
     type BindGroup = crate::BindGroup;
@@ -710,6 +712,7 @@ impl RenderBundleEncoder<'_> {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 impl crate::Device {
     /// Creates a [`RenderBundleEncoder`] for recording reusable draw commands.
     #[must_use]
@@ -725,6 +728,7 @@ impl crate::Device {
     }
 }
 
+#[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
 impl crate::RenderPass<'_> {
     /// Replays `render_bundles` into this pass in exact iterator order, resetting pipeline,
     /// bind-group, vertex, index, and immediate state around each non-empty bundle.

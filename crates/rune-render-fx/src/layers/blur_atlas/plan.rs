@@ -39,7 +39,7 @@ pub(super) fn has_blur_atlas_candidate(plan: &[Layer], has_cohort: bool) -> bool
     has_cohort
         || plan
             .iter()
-            .any(|l| l.planned == Planned::Inline && l.blur > 0.0 && l.blur.is_finite())
+            .any(|l| l.planned == Planned::Inline && l.blur > 0.0 && l.blur.is_finite() && !l.needs_frost())
 }
 
 fn try_finalize_depth_page(
@@ -217,6 +217,7 @@ impl LayersBlurAtlasPlanFxExt for crate::Renderer {
             let turn_ok = l.turn.is_none() || axis_aligned_positive_scale(l.turn).is_some();
             if l.planned != Planned::Inline
                 || !(l.blur > 0.0 && l.blur.is_finite())
+                || l.needs_frost()
                 || l.cache.is_some()
                 || l.shader.is_some()
                 || l.mask.is_some()
@@ -246,6 +247,7 @@ impl LayersBlurAtlasPlanFxExt for crate::Renderer {
                 if pl.planned != Planned::Inline
                     || pl.scroll_fade_blur.is_some()
                     || pl.blend == Blend::PlusLighter
+                    || pl.needs_frost()
                 {
                     ancestor_ok = false;
                     break;
@@ -260,6 +262,7 @@ impl LayersBlurAtlasPlanFxExt for crate::Renderer {
             while child < n && plan[child].begin < l.end {
                 let cl = &plan[child];
                 if cl.scroll_fade_blur.is_some()
+                    || cl.needs_frost()
                     || (cl.cache.is_some() && cl.planned == Planned::Hidden)
                 {
                     children_ok = false;

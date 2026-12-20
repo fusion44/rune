@@ -48,6 +48,10 @@ impl LayersRestResidencyFxExt for crate::Renderer {
                 out.kind_mut(K::UniformBuffers)
                     .add(bl.uniform_bytes(), bl.uniform_allocations());
             }
+            if let Some(frost) = &t.frost {
+                out.kind_mut(K::LayerBlurScratch).add(frost.bytes(), 2);
+                out.kind_mut(K::UniformBuffers).add(frost.uniform_bytes(), 3);
+            }
         };
         let Some(fx) = self.layers.fx.layers_ref() else { return };
         for t in fx.targets.iter().flatten().chain(
@@ -127,6 +131,14 @@ impl LayersRestResidencyPrivFxExt for crate::Renderer {
                     tally.add_pinned(C::ShaderScratch, s.bytes(), s.bytes(), 1);
                 }
             }
+            if let Some(frost) = &t.frost {
+                let l = &fx.plan[index];
+                if l.needs_frost() {
+                    blur_out.add_pinned(frost.bytes(), frost.bytes(), 2);
+                } else {
+                    blur_out.add_evictable(frost.bytes(), 0, 2);
+                }
+            }
         }
         for t in fx.tiled
             .active
@@ -146,6 +158,7 @@ impl LayersRestResidencyPrivFxExt for crate::Renderer {
             if let Some(s) = &t.shader {
                 tally.add_evictable(C::ShaderScratch, s.bytes(), 0, 1);
             }
+            if let Some(frost) = &t.frost { blur_out.add_evictable(frost.bytes(), 0, 2); }
         };
         for t in &fx.retained {
             retained_count += 1;

@@ -12,6 +12,7 @@ description = "Desktop and shared host layer (App, window/overlay hosts, OS plat
 doctest = false
 
 [features]
+gles = ["rune-gpu/gles", "rune-render-core/gles", "rune-render-fx?/gles", "rune-media-surface?/gles"]
 default = [
     "a11y-tree",
     "accessibility",
@@ -74,7 +75,7 @@ partial-damage = ["rune-render-core/partial-damage"]
 png = ["text-full", "dep:rune-codecs", "rune-image/png", "rune-text/png", "rune-transfer/png"]
 retained-paint = ["rune-runtime/retained-paint"]
 svg-text = ["rune-image/svg-text"]
-test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render-core/test-gpu-noop", "rune-render-fx?/test-gpu-noop"]
+test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render-core/test-gpu-noop", "rune-render-fx?/test-gpu-noop", "rune-media-surface?/test-gpu-noop"]
 # Internal test hooks enabled by `rune`'s `[dev-dependencies]` for retained unit tests.
 test-hooks = [
     "a11y-tree",

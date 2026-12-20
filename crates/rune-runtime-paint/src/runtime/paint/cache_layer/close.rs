@@ -63,6 +63,7 @@ impl PaintStateCacheLayerCloseExt for state::PaintState {
             h.write_u8(0xA5);
         }
         h.write_u32(ac.cur_scale.to_bits());
+        if *glyph_count != glyph_start { h.write_u64(text.atlas.clock()); }
         h.write_u32(ac.size[0].to_bits());
         h.write_u32(ac.size[1].to_bits());
         if let Some(key) = nodes[ac.node_index].vis.cache_key {
@@ -84,13 +85,25 @@ impl PaintStateCacheLayerCloseExt for state::PaintState {
         let bh = (b3 - b1).max(0.0);
         let fits_mono = bw <= crate::render::MAX_CACHE_DIM as f32 && bh <= crate::render::MAX_CACHE_DIM as f32;
         let is_additive = instances[start].layer_blend() == crate::render::Blend::PlusLighter;
+        let marker = instances[start];
+        let show_source = marker.layer_frost_ahead() && marker.layer_frost()[0] == 0.0;
+        // A zero-mix speculative raster has a separate direct draw. Do not bypass a complex
+        // composite, capture native/backdrop inputs twice, or project nested layer targets there.
+        let unsupported = show_source && !(marker.fill[3] == 1.0
+            && marker.layer_blend() == crate::render::Blend::SourceOver
+            && marker.layer_blend_mode().is_normal() && marker.params[2] == 0.0
+            && marker.layer_transform().is_none() && marker.fade == [0; 4] && marker.radii == [0.0; 4]
+            && marker.clip.iter().all(|v| (v - v.round()).abs() < 1e-3)
+            && surfaces.len() == surface_start
+            && !instances[start + 1..].iter().any(|i| matches!(i.kind(),
+                Some(crate::render::Kind::Layer | crate::render::Kind::Effect | crate::render::Kind::BackdropBlur))));
         let tileable = ac.allow_tiled && layer_grow == 0.0 && !is_additive
             && instances[start].layer_blend_mode().is_normal()
             && instances[start].layer_filter().is_linear()
             && !instances[start].layer_mips()
             && ac.outer_turn.is_none() && crate::render::can_tile_cache_bounds([b0, b1, b2, b3]);
         let fits_tiled = !fits_mono && tileable;
-        if (!fits_mono && !fits_tiled) || text.atlas.missed() != ac.atlas_missed {
+        if (!fits_mono && !fits_tiled) || unsupported || text.atlas.missed() != ac.atlas_missed {
             self.evict_cache(text, ac.node_id);
             let before = instances.len();
             let primitives = before - start - 1;
@@ -130,7 +143,7 @@ impl PaintStateCacheLayerCloseExt for state::PaintState {
             commit_gen, has_screen_units: ac.has_screen_units, awaiting_elision,
             materials: cached_materials,
         });
-        if is_resident && surfaces.len() == surface_start {
+        if is_resident && !show_source && surfaces.len() == surface_start {
             instances.truncate(start + 1);
             self.truncate_selection_rects(start + 1);
             self.truncate_effect_draws_from(start + 1);

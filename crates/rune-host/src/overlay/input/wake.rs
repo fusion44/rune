@@ -136,6 +136,11 @@ impl OverlayCore {
     }
 
     #[doc(hidden)] pub fn apply_wake_drained(&mut self, app: &mut dyn OverlayApp, woken: bool, queued: bool, updated: bool) {
+        // Even a false update_if can publish a live value without invalidating the view.
+        if app.rt().live_pending() || app.rt().text.async_fallbacks_ready() {
+            self.dirty = true;
+            self.release_frame_hold();
+        }
         let now = crate::time::now();
         let can_hold = self.can_hold_frame(app, now);
         if woken { app.rt_mut().invalidate(); }
@@ -301,6 +306,21 @@ impl OverlayCore {
         }
     }
 
+    fn request_timer_frame(&mut self) {
+        self.reset_frame_hold();
+        self.quiet.step(frame::QuietEvent::TimerDue { resting: self.idle && !self.dirty });
+        self.dirty = true;
+    }
+
+    /// A matching wl_surface.frame is itself a pacing opportunity. Run an already due
+    /// poll in that frame without waiting for the wall timer's frameless floor.
+    #[cfg(any(test, feature = "test-hooks", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
+    #[doc(hidden)] pub fn layer_poll_ready(&mut self, rt: &RuntimeCore) {
+        if self.presence.shown() && rt.poll_wake_deadline().is_some_and(|due| due <= rt.now_clock()) {
+            self.request_timer_frame();
+        }
+    }
+
     #[doc(hidden)] pub fn wake_due(&mut self, app: &mut dyn OverlayApp, now: Instant) {
         self.presence_due(app, now);
         self.poll_activation_tokens(now);
@@ -321,9 +341,7 @@ impl OverlayCore {
                 // Like the window host, poll once in the upcoming frame, after acquiring
                 // the drawable. A false poll result does not keep the display loop alive.
                 // Resting, it may draw nothing new (`Quiet`).
-                self.reset_frame_hold();
-                self.quiet.step(frame::QuietEvent::TimerDue { resting: self.idle && !self.dirty });
-                self.dirty = true;
+                self.request_timer_frame();
             } else {
                 // No frame will come to run it in time: a hidden, occluded or backing-off
                 // overlay steps without drawing, so its timers fire (and may hide it) on time.

@@ -64,6 +64,7 @@ fn make_layer(
         enclosing: None,
         opacity_bits: f32_bits(1.0),
         blur_bits: 0,
+        frost_bits: [0; 2],
         blend: 0,
         turn_bits: None,
         free: false,

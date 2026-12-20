@@ -1,5 +1,8 @@
 //! Separable premultiplied Gaussian. Wider kernels use continuously scaled intermediate
 //! resolution; the final reconstruction returns to the layer so composite bindings stay stable.
+mod frost;
+pub(crate) use frost::Frost;
+
 use bytemuck::Zeroable;
 
 use super::effect_warm::DevicePipelineCacheFxExt;

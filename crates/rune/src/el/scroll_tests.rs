@@ -116,6 +116,33 @@ fn scroll_x_wheel_builder_toggles_without_growing_el_or_tx() {
 }
 
 #[test]
+fn scroll_stretch_builder_toggles_without_growing_scroll_edges_or_el() {
+    use super::ScrollEdges;
+
+    let plain = crate::el().scroll(ScrollSpec::default());
+    assert!(!plain.cold.scroll_edges.stretch());
+    assert_eq!(plain.cold.scroll_edges.always_bounce & ScrollEdges::STRETCH, 0);
+
+    let stretched = plain.scroll_stretch();
+    assert!(stretched.cold.scroll_edges.stretch());
+    assert_eq!(stretched.cold.scroll_edges.always_bounce & ScrollEdges::STRETCH, ScrollEdges::STRETCH);
+
+    // Bit-packed into the existing mask so ScrollEdges stays 120 bytes and memo equality
+    // reflects stretch changes.
+    let mut a = ScrollEdges::default();
+    let b = ScrollEdges::default();
+    assert_eq!(a, b);
+    a.set_stretch(true);
+    assert_ne!(a, b);
+    a.set_stretch(false);
+    assert_eq!(a, b);
+
+    assert_eq!(std::mem::size_of::<ScrollEdges>(), 120);
+    assert_eq!(std::mem::size_of::<crate::El>(), 160);
+    assert!(std::mem::size_of::<crate::Tx>() <= 400);
+}
+
+#[test]
 fn stick_bottom_stop_at_normalizes_and_clears_without_growing_el_or_tx() {
     let plain = crate::el().scroll(ScrollSpec::stick_bottom());
     assert!(plain.cold.stick_bottom_stop.is_none());

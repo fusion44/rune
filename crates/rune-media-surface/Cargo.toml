@@ -9,6 +9,10 @@ description = "Zero-copy native video surfaces (IOSurface, D3D shared textures, 
 default = ["metal-backend", "web-video", "wgsl-compiler", "rune-gpu/default"]
 # macOS and iOS: interoperate with Rune's native Metal backend (zero-copy CVPixelBuffer import).
 metal-backend = ["rune-gpu/metal-backend"]
+# Linux: use Rune's wgpu 30 Vulkan/GLES backend instead of the direct static Vulkan backend,
+# including wgpu 30 handles for dmabuf import and synchronization.
+gles = ["rune-gpu/gles"]
+test-gpu-noop = ["rune-gpu/test-gpu-noop"]
 # Web (`wasm32-unknown-unknown`): compile `SurfaceRenderer`, `SurfaceImporter`, `ExternalSurface`,
 # and `video.wgsl` so CPU `ByteFrame` native surfaces render on WebGPU/WebGL2 without browser
 # `<video>` or DOM external-image bindings (`web-video`). No effect on native.

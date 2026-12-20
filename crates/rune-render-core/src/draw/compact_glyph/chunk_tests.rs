@@ -51,6 +51,7 @@ fn collect_ops(
         kinds,
         span,
         runs,
+        None,
         pinned_ready,
         false,
         false,

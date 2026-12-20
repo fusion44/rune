@@ -98,6 +98,8 @@ impl PointerQueue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[doc(hidden)] pub enum InputSource {
     Native,
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    NativeTouch,
     Injected,
 }
 
@@ -212,7 +214,7 @@ impl PointerOwnership {
                 *self = Self::Captured { owner: InputSource::Native, buttons: buttons | TOUCH_MASK };
                 Effects::one(OwnershipEffect::Dispatch)
             }
-            (Self::Hovering(InputSource::Injected) | Self::Captured { .. }, OwnershipEvent::TouchStart) => {
+            (Self::Hovering(_) | Self::Captured { .. }, OwnershipEvent::TouchStart) => {
                 Effects::none()
             }
             (Self::Captured { owner: InputSource::Native, buttons }, OwnershipEvent::TouchEnd) => {
@@ -569,10 +571,52 @@ impl OverlayCore {
         if self.pointer_owner.step(OwnershipEvent::Move(InputSource::Native)).is_empty() { return; }
         let zoom = app.rt().zoom();
         if app.observe_pointer(x / zoom, y / zoom) {
-            self.dirty = true;
+            self.layer_motion.observe(&mut self.dirty);
             self.release_frame_hold();
         }
         self.begin_drag_out(app.rt_mut());
+    }
+
+    /// Wayland layer-shell contact rendered into the runtime's native touch input, with its
+    /// capture held across the contact sequence until every finger releases.
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    #[doc(hidden)] pub fn native_surface_touch(&mut self, app: &mut dyn OverlayApp, sample: crate::platform::layer_shell_machine::touch::Sample) {
+        use crate::TouchPhase::{Cancelled, Ended, Moved, Started};
+        let source = InputSource::NativeTouch;
+        if sample.phase != Started
+            && !matches!(self.pointer_owner, PointerOwnership::Captured { owner, .. } if owner == source)
+        {
+            return;
+        }
+        let button = PointerButton::Primary;
+        // The touch sequence holds the primary capture until every contact releases.
+        let event = match sample.phase {
+            Started => OwnershipEvent::Down { source, button },
+            Moved => OwnershipEvent::Move(source),
+            Ended if sample.last => OwnershipEvent::Up { source, button },
+            Cancelled if sample.last => OwnershipEvent::Cancel(source),
+            Ended | Cancelled => OwnershipEvent::Move(source),
+        };
+        if self.pointer_owner.step(event).is_empty() { return; }
+        if sample.phase == Ended && sample.last {
+            let _ = self.pointer_owner.step(OwnershipEvent::Leave(source));
+        }
+        let zoom = app.rt().zoom();
+        app.with_driver(&mut |rt, driver| {
+            rt.touch(driver, sample.id, sample.phase, sample.x / zoom, sample.y / zoom, sample.time);
+        });
+        self.take_titlebar_action(app);
+        self.begin_drag_out(app.rt_mut());
+        if sample.phase == Moved {
+            self.layer_motion.observe(&mut self.dirty);
+            self.release_frame_hold();
+        } else {
+            if sample.last && matches!(sample.phase, Ended | Cancelled) {
+                self.step_position_owner(input::PositionEvent::LeftReleased);
+            }
+            self.dirty = true;
+            if !self.dispatch_immediate_pointer(app) { self.release_frame_hold(); }
+        }
     }
 
     /// Test helper: publishes an explicit `(origin_px, scale)` snapshot when `presence.shown()`,

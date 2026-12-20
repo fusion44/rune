@@ -12,7 +12,7 @@ use crate::frame::clock::FrameClock;
 use crate::render::{Gpu, Renderer};
 use crate::runtime::RuntimeCore;
 use crate::time::Instant;
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(any(test, feature = "test-hooks", all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
 use crate::window::Presented;
 
 /// Non-generic arguments passed to [`OverlayApp::render_compositor`], which constructs
@@ -114,6 +114,45 @@ impl LoopGate {
     };
     let _ = app.rt_mut().loop_checked();
     FrameStep { animating, dt, looped }
+}
+
+/// A separate draw reason for motion on a plain, resting layer surface. Unrelated redraws
+/// always win. A frame callback may arrive after the input handler ran without a drawable.
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)] pub enum LayerMotion {
+    #[default]
+    Unavailable,
+    Resting,
+    Pending,
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+impl LayerMotion {
+    #[doc(hidden)] pub fn observe(&mut self, dirty: &mut bool) {
+        if *self == Self::Unavailable { *dirty = true; } else { *self = Self::Pending; }
+    }
+
+    /// Consume only after the callback/resize gate admits a draw. Restore ordinary dirty
+    /// semantics for the full input step and for a missed acquisition on the changed path.
+    #[doc(hidden)] pub fn take(&mut self, dirty: &mut bool) -> bool {
+        if *self != Self::Pending { return false; }
+        *self = Self::Resting;
+        !std::mem::replace(dirty, true)
+    }
+
+    /// These draws depend on data outside the instance buffer. Check both the recorded
+    /// and newly built frames, including a material that disappeared without painting.
+    #[doc(hidden)] pub fn plain(rt: &RuntimeCore) -> bool {
+        rt.surfaces.is_empty() && rt.element_shaders().is_empty() && !rt.paint.has_materials()
+    }
+
+    #[doc(hidden)] pub fn unchanged(presented: &Presented, rt: &RuntimeCore, config: &rune_gpu::SurfaceConfiguration,
+        animating: bool, fade_stops: [f32; 2]) -> bool {
+        Self::plain(rt) && !rt.stale() && !rt.has_dirty_versioned_shape()
+            && rt.host.overlay_fit.is_none() && rt.host.window_backdrop_request.is_none()
+            && rt.fade_stops() == fade_stops && presented.unchanged_core(rt, config, animating, None)
+    }
 }
 
 /// A resting overlay's timer frame, stepped before any drawable: `None` when it draws what
@@ -371,6 +410,8 @@ impl LoopGate {
             let (nv_draws, _) = crate::window::shell_hooks::native_view_present_draws(rt);
             live.native_views.sync(hwnd, nv_draws);
         }
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        let present_error_gen = gpu.callbacks.error_gen();
         #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
         let materials_ok = {
             let draws = crate::window::shell_hooks::system_material_windows_present_draws(rt);
@@ -380,7 +421,16 @@ impl LoopGate {
         };
         #[cfg(not(all(target_os = "windows", feature = "windows-system-material")))]
         gpu.queue.present(frame);
-        let uncommitted = live.surface.take_present_uncommitted();
+        let uncommitted = {
+            #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+            {
+                gpu.is_lost() || gpu.callbacks.error_gen() != present_error_gen
+            }
+            #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+            {
+                live.surface.take_present_uncommitted()
+            }
+        };
         #[allow(irrefutable_let_patterns)]
         if let Backing::Window(w) = &live.backing {
             if uncommitted {

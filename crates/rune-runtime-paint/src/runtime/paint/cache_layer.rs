@@ -233,6 +233,7 @@ impl PaintCacheLayerCoreExt for RuntimeCore {
                 .hash(&mut h);
             h.write_u32(s.to_bits());
             h.write_u64(self.frame.live_layout_gen);
+            h.write_u64(self.text.atlas.clock());
             paint_state_hash = h.finish();
 
             self.paint.cache_live_scratch.clear_and_resize(n_nodes);
@@ -263,7 +264,12 @@ impl PaintCacheLayerCoreExt for RuntimeCore {
             while let Some(i) = rev.next(&self.tree) {
                 if !self.paint.cache_inside_scratch[i] { continue; }
                 let n = self.tree.node(i);
-                let live = store.is_node_animating(n.id)
+                // Frost belongs to this cache's composite, but is paint inside an ancestor cache.
+                let cache_root = n.vis_flags.cache()
+                    && !n.parent().is_some_and(|p| self.paint.cache_inside_scratch[p]);
+                let track_live = if cache_root { store.is_node_animating_except(n.id, P_CACHE_FROST) }
+                    else { store.is_node_animating(n.id) };
+                let live = track_live
                     // Sticky, anchored, descendant `clip_in_scroll`, and `backdrop_blur` nodes
                     // depend on live viewport/scroll bounds rather than subtree-local origin.
                     || self.sticky_of(i).is_some()
@@ -312,7 +318,7 @@ impl PaintCacheLayerCoreExt for RuntimeCore {
                     || self.edit.caret_blink.is_target_node(n.id)
                     || n.text().is_some_and(|t| t.cold.advance_in.is_some());
                 let check = n.text().is_some_and(|t| t.cold.live.is_some())
-                    || n.live.iter().any(|b| !n.vis_flags.cache() || !matches!(b.property, crate::live::Property::Offset | crate::live::Property::Scale));
+                    || n.live.iter().any(|b| !n.vis_flags.cache() || !matches!(b.property, crate::live::Property::Offset | crate::live::Property::Scale | crate::live::Property::CacheFrost));
                 self.paint.cache_live_scratch.or_assign(i, live);
                 self.paint.cache_check_scratch.or_assign(i, check);
                 // Hover, press and link paint land without a commit (an instant track or a

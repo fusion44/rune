@@ -411,7 +411,7 @@ impl Host {
     #[doc(hidden)] pub fn sync_gpu_adapter_info(&mut self, info: Option<std::sync::Arc<rune_gpu::AdapterInfo>>) {
         self.native_handle.set_gpu_adapter_info(info.clone());
         self.shared.set_gpu_adapter_info(info.clone());
-        self.app.rt_mut().set_gpu_adapter_info(info);
+        self.app.rt_mut().set_gpu_adapter_info(crate::render::core_gpu_adapter_info(info));
     }
 
     /// Whether a close runs `on_close` (`Life::closes`).

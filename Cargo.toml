@@ -212,6 +212,12 @@ exclude = ["crates/rune-engine-dylib", "crates/rune-dylib", "tools/rune-dev-guar
 edition = "2024"
 license = "MIT"
 
+# Last upstream HAL and shader fixes before the direct-backend cutover.
+# Downstream Linux GLES workspace roots should apply the same patches.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c7fd35687764ccd74eddc9f1ca82985526d7ad92" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "c7fd35687764ccd74eddc9f1ca82985526d7ad92" }
+
 [workspace.dependencies]
 # Internal workspace crates.
 procwatch = { path = "crates/procwatch" }

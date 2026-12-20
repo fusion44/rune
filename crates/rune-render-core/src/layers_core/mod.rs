@@ -58,6 +58,7 @@ pub struct CoreLayer {
     pub end: u32,
     pub cache: Option<(u64, u64)>,
     pub blur: f32,
+    pub frost: [f32; 2],
     pub blur_atlas: bool,
     pub turn: Option<crate::LayerTransform>,
     pub shader: Option<usize>,

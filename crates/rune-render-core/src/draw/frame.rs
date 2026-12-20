@@ -4,6 +4,25 @@ use crate::pass::{self, ActivePass};
 use crate::{EffectBackdropHook, EffectHook, EffectPhase, Renderer};
 
 impl Renderer {
+    #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+    fn draw_retained_stack(
+        &self,
+        pass: &mut rune_gpu::RenderPass<'_>,
+        view: &rune_gpu::TextureView,
+        format: rune_gpu::TextureFormat,
+    ) -> bool {
+        if format != self.format || self.has_active_surfaces()
+            || self.layers.viewport != (view.texture().width(), view.texture().height())
+        {
+            return false;
+        }
+        let Some(pipeline) = self.pinned.as_deref()
+            .and_then(|slots| slots.get(crate::variant::PINNED_SLOT_RETAINED_STACK))
+            .and_then(Option::as_ref)
+        else { return false };
+        self.layers.fx.as_deref().is_some_and(|fx| fx.draw_retained_stack(pass, pipeline, view))
+    }
+
     /// Encodes isolated layers and draws the frame into `view` (cleared to `clear`), calling
     /// `hook` at each effect slot (`El::effect`) in painter order. At slots with
     /// `El::effect_backdrop(true)`, ends the current pass, copies the target up to that slot into
@@ -242,6 +261,10 @@ impl Renderer {
         let range = self.cleared_range(view, &load, format, raw_range.clone());
         let mut pass = encoder.begin_render_pass(&pass_desc).forget_lifetime();
         let unscaled = pass::apply_subrect_viewport(&mut pass, view, self.target_frame(None).1);
+        #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+        if unscaled && range == (0..self.count) && self.draw_retained_stack(&mut pass, view, format) {
+            return None;
+        }
         let root_clear_bits = allow_cached_blur.then(|| self.root_pass_clear_bits(view, &load, &raw_range, unscaled)).flatten();
         let cached_blur_epoch = allow_cached_blur.then(|| self.whole_pass_cached_blur_epoch(view, format, &load, &raw_range, unscaled)).flatten();
         let mut active = ActivePass::owned_timed(pass, encoder, view, timestamps)
@@ -344,6 +367,10 @@ impl Renderer {
             multiview_mask: None,
         });
         let unscaled = pass::apply_subrect_viewport(&mut pass, view, self.target_frame(None).1);
+        #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+        if unscaled && range == (0..self.count) && self.draw_retained_stack(&mut pass, view, self.format) {
+            return None;
+        }
         if !blurs {
             self.validate_layer_range(&range);
             let mut active = ActivePass::borrowed(&mut pass)

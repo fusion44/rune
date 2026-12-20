@@ -19,7 +19,8 @@ enum MiddleStep { Done(usize), Most, Unsafe }
 /// `LAYER_MASK_PARAM` (`4.0`), or `LAYER_FADE_STOPS_PARAM` (`9.0`), matching `rune-render`'s
 /// `LayerPartialMode::Pointwise`).
 #[doc(hidden)] pub fn layer_is_in_place(inst: &Instance) -> bool {
-    inst.params[2].is_finite()
+    inst.layer_frost()[0] == 0.0
+        && inst.params[2].is_finite()
         && inst.params[2] <= 0.0
         && inst.border[1] == 0.0
         && !inst.is_affine_layer()

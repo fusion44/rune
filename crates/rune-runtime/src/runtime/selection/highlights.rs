@@ -353,6 +353,7 @@ impl RuntimeCore {
                 };
                 elements.push(ElementInfo {
                     backdrop_blur: 0.0, stuck: 0.0, stuck_xy: [0.0; 2],
+                    cache_frost: 0.0,
                     material_fallback: false,
                     border_color: None,
                     description: None,

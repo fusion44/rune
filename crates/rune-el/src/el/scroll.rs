@@ -464,6 +464,14 @@ impl El {
     pub fn scroll_edge_fade(self, width: f32) -> Self {
         self.scroll_fade(ScrollFade::strength(width))
     }
+
+    /// Spread direct child rows away from the pulled edge of a plain vertical scroll
+    /// viewport. Rows keep their size, and the same rubber band and return spring still
+    /// drive the motion. This does not stretch virtual, sticky, or bottom-following lists.
+    pub fn scroll_stretch(mut self) -> Self {
+        self.cold_mut().scroll_edges.set_stretch(true);
+        self
+    }
 }
 
 mod fade;
@@ -505,9 +513,9 @@ impl ScrollSpec {
     }
 }
 
-/// A scroll viewport's content-aware edges: `El::scroll_edge_fade`, `El::scroll_margin`,
-/// `El::scroll_anchor`, `El::scroll_anchor_off_top`, `El::no_scroll_anchor` and
-/// `El::scroll_drag_auto_scroll`.
+/// A scroll viewport's content-aware edges: `El::scroll_edge_fade`, `El::scroll_stretch`,
+/// `El::scroll_margin`, `El::scroll_anchor`, `El::scroll_anchor_off_top`, `El::no_scroll_anchor`
+/// and `El::scroll_drag_auto_scroll`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[doc(hidden)] pub struct ScrollEdges {
     /// Fade width (points) for the top and bottom edges; 0 for none.
@@ -537,8 +545,9 @@ impl ScrollSpec {
     /// Soft-keyboard dismissal policy on touch drags (`El::keyboard_dismiss_mode`).
     #[doc(hidden)] pub keyboard_dismiss: KeyboardDismissMode,
     /// Packed bitmask: bits `0..=1` allow bounce when content fits (`bit 0 = X`, `bit 1 = Y`,
-    /// `El::always_bounce*`); bits `4..=6` store the allowed drag-to-scroll `PointerKind` mask
-    /// XOR'd with `DRAG_KINDS_DEFAULT` (`Touch`) so `0` remains the default
+    /// `El::always_bounce*`); bit `2` enables vertical edge row stretch (`El::scroll_stretch`);
+    /// bits `4..=6` store the allowed drag-to-scroll `PointerKind` mask XOR'd with
+    /// `DRAG_KINDS_DEFAULT` (`Touch`) so `0` remains the default
     /// (`El::scroll_drag_pointer_kinds`, `El::scroll_mouse_drag`).
     #[doc(hidden)] pub always_bounce: u8,
 }
@@ -554,6 +563,8 @@ impl ScrollEdges {
     #[doc(hidden)] pub const ALWAYS_BOUNCE_Y: u8 = 1 << 1;
     /// Both axes bitmask for `always_bounce`.
     #[doc(hidden)] pub const ALWAYS_BOUNCE_BOTH: u8 = Self::ALWAYS_BOUNCE_X | Self::ALWAYS_BOUNCE_Y;
+    /// Vertical edge row stretch bit for `always_bounce` (`El::scroll_stretch`).
+    #[doc(hidden)] pub const STRETCH: u8 = 1 << 2;
     /// Mouse bit for scroll-drag pointer kinds (`El::scroll_drag_pointer_kinds`, `El::scroll_mouse_drag`).
     #[doc(hidden)] pub const DRAG_KIND_MOUSE: u8 = 1 << 0;
     /// Touch bit for scroll-drag pointer kinds (enabled by default).
@@ -594,6 +605,24 @@ impl ScrollEdges {
     #[doc(hidden)] pub const fn always_bounce(&self, horizontal: bool) -> bool {
         let bit = if horizontal { Self::ALWAYS_BOUNCE_X } else { Self::ALWAYS_BOUNCE_Y };
         (self.always_bounce & bit) != 0
+    }
+
+    /// Whether a plain vertical viewport spreads direct child rows away from the pulled edge
+    /// (`El::scroll_stretch`).
+    #[inline]
+    #[doc(hidden)] pub const fn stretch(&self) -> bool {
+        (self.always_bounce & Self::STRETCH) != 0
+    }
+
+    /// Enables or disables vertical edge row stretch (`El::scroll_stretch`) without growing
+    /// `ScrollEdges`.
+    #[inline]
+    #[doc(hidden)] pub fn set_stretch(&mut self, on: bool) {
+        if on {
+            self.always_bounce |= Self::STRETCH;
+        } else {
+            self.always_bounce &= !Self::STRETCH;
+        }
     }
 
     #[inline]

@@ -50,6 +50,7 @@ fn shadow_json(s: &crate::el::Shadow) -> Value {
                 "layerOpacity": r3(e.layer_opacity),
                 "scale": (e.scale * 10000.0).round() / 10000.0,
                 "blur": r2(e.blur),
+                "cacheFrost": r2(e.cache_frost),
                 "backdropBlur": r2(e.backdrop_blur),
                 "radius": r2(e.radius),
                 "focusable": e.focusable, "focused": e.focused,

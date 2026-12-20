@@ -409,6 +409,53 @@ impl PaintBuildScrollPoseCoreExt for RuntimeCore {
             row_h, rest_h, off_d_rest_y, pinh, pcold, rigid_px_y, after_phase, scale,
         )
     }
+
+    /// Apply the row translation before `keep_or_paint`, without changing any Scene track.
+    fn apply_scroll_stretch(
+        &self, parent: usize, row: usize, rect: rune_motion::Rect, inh: &mut Inh,
+        cold: &mut Option<InhCold>, s: f32,
+    ) {
+        let viewport = self.tree.node(parent);
+        if self.reduced_motion || !viewport.scroll_edges.stretch() || viewport.virtual_list()
+            || self.tree.node(row).sticky.is_some()
+            || !viewport.scroll_axes.y() || viewport.scroll_axes.x()
+            || !viewport.scroll.is_some_and(|s| !s.stick_bottom)
+        {
+            return;
+        }
+        let Some(st) = self.scroll.scrolls.get(&viewport.id) else { return; };
+        let edge = st.offset.clamp(0.0, st.max);
+        let pull = (st.offset - edge) as f32;
+        if pull == 0.0 { return; }
+        let Some(viewport_rect) = self.scene.presented(viewport.id).map(|p| p.rect) else { return; };
+        let h = viewport_rect.h;
+        if h <= 0.0 { return; }
+        let relative = rect.y - viewport_rect.y;
+        let away = if pull < 0.0 { relative } else { edge as f32 + h - relative - rect.h };
+        let travel = pull / (1.0 + pull.abs() / (0.18 * h));
+        let motion = if away <= h + 4.0 / s { -travel * (away / h).clamp(0.0, 1.0) } else { 0.0 };
+        let drawn = st.drawn.y() as f32;
+        let rest_errors_zero = {
+            let inherited = cold.as_ref().unwrap_or_else(|| self.paint.inh_cold_of(inh));
+            inherited.scroll_dy_err == 0.0 && inherited.scroll_rigid_err == 0.0
+        };
+        if inh.dy == -drawn && inh.rigid[1] == -drawn && rest_errors_zero {
+            // Snap the displacement from rest, not the counter-offset on top of
+            // the rubber-band pose. Whole-pixel translations keep the row raster.
+            let q = 64.0 * s;
+            let offset = (64.0 * (motion * s).round() - (edge as f32 * q).round()) / q;
+            inh.dy = offset;
+            inh.rigid[1] = offset;
+            // The row's offset is already whole-pixel relative to the resting edge;
+            // don't inherit the viewport's sub-pixel glide correction.
+            let pc = cold.get_or_insert_with(|| *self.paint.inh_cold_of(inh));
+            pc.rigid_corr[1] = 0.0;
+            pc.rigid_gliding[1] = false;
+        } else {
+            let rdy = pull + motion;
+            apply_row_dy_exact(inh, cold, &self.paint, rdy, f64::from(rdy), false, 0.0, 0.0, s);
+        }
+    }
 }
 
 #[allow(dead_code, clippy::too_many_arguments, clippy::type_complexity)]
@@ -417,6 +464,7 @@ impl PaintBuildScrollPoseCoreExt for RuntimeCore {
     fn enclosing_scroll_row_ctx(&self, i: usize, own_rdy_exact: f64) -> Option<(usize, bool, bool, f64)>;
     fn apply_row_pose(&mut self, i: usize, pinh: &mut Inh, pcold_buf: &mut Option<InhCold>, s: f32);
     fn apply_row_pose_active_cold(&mut self, i: usize, pinh: &mut Inh, pcold_buf: &mut Option<InhCold>, arg0: (f32, f64, f64, f64, f64), s: f32);
+    fn apply_scroll_stretch(&self, parent: usize, row: usize, rect: rune_motion::Rect, inh: &mut Inh, cold: &mut Option<InhCold>, s: f32);
     fn growth_row_snapped_bottom_for(&self, i: usize, exact_override: Option<rune_motion::Rect>, rest: Option<rune_motion::Rect>, presented_y: f32, r_paint_exact_bottom: f32, row_h: f32, off_d_rest_y: f32, pinh: &Inh, pcold: &InhCold, rigid_px_y: f32, scale: f32) -> Option<f32>;
 }
 

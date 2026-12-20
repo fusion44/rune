@@ -240,6 +240,7 @@ fn try_fold_disjoint_layer(
         || scope.params[0] != 0.0
         || scope.params[2] != 0.0
         || scope.params[3] != 0.0
+        || scope.layer_frost()[0] != 0.0
         || scope.fade[3] != 0
         || scope.fill[3] != 1.0
         || !scope.clip.iter().all(|v| v.is_finite())
@@ -347,6 +348,7 @@ pub fn end_layer_generic<S>(
         && scope.fill[3] != 1.0;
     // A layer's `radii` hold its hole (`El::cutout_circle`), which only its composite can cut.
     if !faded_effect
+        && scope.layer_frost()[0] == 0.0
         && primitives + videos <= 1
         && (primitives + videos == 0 || (scope.border[1] == 0.0 && scope.radii == [0.0; 4]))
         && scope.params[0] == 0.0

@@ -271,6 +271,7 @@ impl PaintCycleScrollCoreExt for RuntimeCore {
             let vn = self.tree.node(v);
             let Some(sp) = vn.scroll else { continue };
             if sp.stick_bottom || vn.virtual_list() || vn.scroll_edges.fade != 0.0
+                || vn.scroll_edges.stretch()
                 || vn.sticky.is_some() || vn.above.is_some() || self.paint.is_lifted_anchor(v)
                 || vn.vis.clip.is_some_and(|f| f != [0.0; 4])
                 || !vn.vis.cutouts.is_empty() || vn.vis.effect.is_some()

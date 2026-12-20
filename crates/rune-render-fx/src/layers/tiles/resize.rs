@@ -29,6 +29,7 @@ const MAX_WARM_RESIZE_ENTRIES: usize = 8;
 /// disqualifies `Disposition::Tiled` backing.
 pub(super) fn layer_is_plain_tileable(l: &Layer) -> bool {
     l.blur == 0.0
+        && l.frost[1] == 0.0
         && l.shader.is_none()
         && l.mask.is_none()
         && l.motion_blur.is_none()

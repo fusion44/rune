@@ -109,6 +109,12 @@ pub enum ScheduledDrawPayload {
         end: u32,
         slot: RunPipeline,
     },
+    /// Whole-span GLES solid-rect shortcut (`PINNED_SLOT_SOLID_RECT`): always a painter-order
+    /// barrier and never coalesced or hoisted with run draws.
+    SolidRect {
+        start: u32,
+        end: u32,
+    },
     Compact {
         wide_start: u32,
         wide_end: u32,
@@ -124,7 +130,7 @@ impl ScheduledDrawPayload {
     #[inline]
     pub const fn style_block(self) -> Option<u32> {
         match self {
-            Self::Wide { .. } => None,
+            Self::Wide { .. } | Self::SolidRect { .. } => None,
             Self::Compact { style_block, .. } => Some(style_block),
         }
     }

@@ -6,6 +6,33 @@ use super::super::{Overlay, OverlayHandle, OverlaySpec};
 use crate::frame::after_presented::WaitKind;
 use crate::{AppSpec, Cx, El, PresentedOutcome, el};
 
+#[test]
+fn passive_layer_observations_do_not_rebase_onto_later_commits() {
+    type Outcome = (u64, Option<PresentedOutcome>);
+    thread_local! {
+        static OUTCOMES: std::cell::RefCell<Vec<Outcome>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn resolved(tag: u64, outcome: Option<PresentedOutcome>) {
+        OUTCOMES.with_borrow_mut(|seen| seen.push((tag, outcome)));
+    }
+    let (mut overlay, _, _) = make_overlay();
+    overlay.mark_shown_for_test();
+    use WaitKind::{WaylandFrame, WaylandPresentation};
+    overlay.observed_presents.record(Some(WaylandPresentation(1)), (10, resolved));
+    overlay.observed_presents.record(Some(WaylandPresentation(2)), (20, resolved));
+    overlay.observed_presents.record(Some(WaylandFrame(2)), (30, resolved));
+    overlay.apply_wayland_presentation_outcomes(&[(4, PresentedOutcome::Presented(None))]);
+    overlay.apply_wayland_presentation_outcomes(&[(1, PresentedOutcome::Discarded)]);
+    overlay.on_layer_frames_done(&[1, 2]);
+    // A replacement/hide cannot silently migrate feedback still pending on the old surface.
+    overlay.hide();
+    assert_eq!(OUTCOMES.with_borrow_mut(std::mem::take), [
+        (10, Some(PresentedOutcome::Discarded)),
+        (30, Some(PresentedOutcome::Presented(None))),
+        (20, None),
+    ]);
+}
+
 #[derive(Default)]
 struct State {
     outcomes: Vec<(&'static str, PresentedOutcome)>,

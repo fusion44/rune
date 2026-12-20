@@ -3,7 +3,8 @@
 
 use super::super::fx_ext::LayersFxExt as _;
 use super::super::{LayersFxSlotExt as _, MAX_RETAINED_TARGETS};
-use super::super::plan::{Layer, Planned, bucket_of, rect_of};
+use super::super::plan::{Describe, Layer, Planned, bucket_of, rect_of};
+use crate::layer_blur;
 use super::gpu::has_scroll_fade_blur_ancestor;
 use super::resize::{layer_can_inline_on_resize, layer_is_plain_tileable};
 use super::{
@@ -71,6 +72,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
                     r[2] > 0.0
                         && r[3] > 0.0
                         && l.planned == Planned::Inline
+                        && !l.speculative()
                         && l.cache.is_some_and(|key| {
                             fx.retained.iter().any(|t| t.cache == Some(key))
                         })
@@ -86,7 +88,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
         let mut est_bytes = out.reserved_bytes;
         let mut needs_pass = false;
         for l in &fx.plan {
-            if l.planned != Planned::Inline {
+            if l.planned != Planned::Inline || l.speculative() {
                 continue;
             }
             let Some((node, sig)) = l.cache else { continue };
@@ -97,7 +99,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
             let hit_bytes = fx.retained
                 .iter()
                 .find(|t| t.cache == Some((node, sig)))
-                .map_or(0, Self::target_bytes);
+                .map_or(0, |t| l.cache_hit_bytes(t.held(), bpp));
             let has_contents = l.begin + 1 < l.end;
             if !has_contents {
                 if hit_bytes > 0 {
@@ -119,7 +121,8 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
                 }
                 continue;
             }
-            let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp;
+            let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp
+                + if l.needs_frost() { layer_blur::Frost::storage([w, h], bpp) } else { 0 };
             est_bytes = est_bytes.saturating_add(if hit_bytes > 0 { hit_bytes } else { needed });
             if est_bytes > budget {
                 needs_pass = true;
@@ -158,7 +161,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
         let mut retained_taken = vec![false; fx.retained.len()];
         for (index, l) in fx.plan.iter().enumerate() {
             let r = rect_of(l.edges);
-            if r[2] == 0.0 || r[3] == 0.0 || l.planned != Planned::Inline {
+            if r[2] == 0.0 || r[3] == 0.0 || l.planned != Planned::Inline || l.speculative() {
                 continue;
             }
             if out.accepted.iter().any(|c| c.layer_index == index) {
@@ -172,7 +175,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
             else {
                 continue;
             };
-            let tb = Self::target_bytes(&fx.retained[at]);
+            let tb = l.cache_hit_bytes(fx.retained[at].held(), bpp);
             let over = mono_active.saturating_add(tb) > mono_budget
                 || mono_active_caches >= mono_target_limit;
             // Match `Planner::decide_with_target_cap`: a hit with contents yields when over budget;
@@ -211,7 +214,7 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
                 layer_flags[index] |= LAYER_SKIPPED;
                 continue;
             }
-            if l.planned != Planned::Inline {
+            if l.planned != Planned::Inline || l.speculative() {
                 continue;
             }
             let Some((node, sig)) = l.cache else { continue };
@@ -224,7 +227,8 @@ impl LayersTilesOverBudgetFxExt for crate::Renderer {
                 continue;
             }
             let has_contents = l.begin + 1 < l.end;
-            let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp;
+            let needed = u64::from(bucket[0]) * u64::from(bucket[1]) * bpp
+                + if l.needs_frost() { layer_blur::Frost::storage([w, h], bpp) } else { 0 };
             let rem_bytes = budget.saturating_sub(used_bytes);
             let rem_targets = MAX_RETAINED_TARGETS.saturating_sub(used_count);
 

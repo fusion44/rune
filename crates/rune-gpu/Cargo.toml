@@ -49,7 +49,11 @@ test-shader-archives = []
 direct-dx12 = []
 direct-vulkan = []
 direct-webgpu = []
-gles = []
+# Linux: opt-in wgpu 30 Vulkan+GLES backend. Default Linux builds remain on Rune's direct
+# static Vulkan backend with zero wgpu dependency; enabling `gles` switches the crate's Linux
+# exports to wgpu 30 handles/types plus Rune extension traits (`DeviceExt`, `AdapterExt`,
+# `InstanceExt`, `SurfaceExt`) and re-exports `wgpu::hal` / `ash`.
+gles = ["dep:wgpu", "dep:ash"]
 metal-ray-query = []
 webgl = []
 wgpu-metal-fallback = []
@@ -88,6 +92,10 @@ rune-win32 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rune-wayland = { workspace = true, features = ["wayland"] }
+# Opt-in Linux GLES backend (feature `gles`): wgpu 30 with embedded Vulkan + GLES backends and
+# ash re-exported for Vulkan HAL interop. Not enabled by default.
+wgpu = { version = "~30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "gles", "spirv"], optional = true }
+ash = { version = "0.38", optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = { workspace = true }

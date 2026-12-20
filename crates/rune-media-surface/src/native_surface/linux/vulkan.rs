@@ -9,8 +9,8 @@ use crate::native_surface::dmabuf_format::{
     self, BarrierAspects, BindingPlan, ImportMode, ImportPlan, MAX_DMABUF_PLANES, ModifierProps,
     RawModifierCandidate, VkFormatTag,
 };
+use crate::native_surface::vk_abi as vk;
 use crate::native_surface::vk_sync_fd;
-use rune_gpu::vk;
 use std::os::fd::{IntoRawFd, OwnedFd};
 
 const MEMORY_PLANE_ASPECTS: [vk::ImageAspectFlags; MAX_DMABUF_PLANES] = [
@@ -98,25 +98,52 @@ pub(super) fn query_device_modifiers(device: &rune_gpu::Device) -> DeviceModifie
     if !device.features().contains(rune_gpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF) {
         return DeviceModifiers::empty();
     }
-    let (Some(instance), Some(physical)) =
-        (device.try_raw_vk_instance(), device.try_raw_physical_device())
-    else {
-        return DeviceModifiers::empty();
-    };
-    if device.instance_api_version() < vk::API_VERSION_1_1 {
-        return DeviceModifiers::empty();
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: borrows wgpu-hal's Vulkan device only for read-only format queries.
+        let Some(hal) = (unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }) else {
+            return DeviceModifiers::empty();
+        };
+        let shared = hal.shared_instance();
+        if shared.instance_api_version() < vk::API_VERSION_1_1 {
+            return DeviceModifiers::empty();
+        }
+        let instance = shared.raw_instance();
+        let physical = hal.raw_physical_device();
+        // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
+        let dev_api = unsafe { instance.get_physical_device_properties(physical).api_version };
+        if dev_api < vk::API_VERSION_1_1 {
+            return DeviceModifiers::empty();
+        }
+        let mut out = DeviceModifiers::empty();
+        for tag in VkFormatTag::ALL {
+            out.by_format[tag.index()] =
+                query_format_modifiers(instance, physical, vk_format(tag), tag.can_direct_sample());
+        }
+        out
     }
-    // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
-    let dev_api = unsafe { instance.get_physical_device_properties(physical).api_version };
-    if dev_api < vk::API_VERSION_1_1 {
-        return DeviceModifiers::empty();
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        let (Some(instance), Some(physical)) =
+            (device.try_raw_vk_instance(), device.try_raw_physical_device())
+        else {
+            return DeviceModifiers::empty();
+        };
+        if device.instance_api_version() < vk::API_VERSION_1_1 {
+            return DeviceModifiers::empty();
+        }
+        // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
+        let dev_api = unsafe { instance.get_physical_device_properties(physical).api_version };
+        if dev_api < vk::API_VERSION_1_1 {
+            return DeviceModifiers::empty();
+        }
+        let mut out = DeviceModifiers::empty();
+        for tag in VkFormatTag::ALL {
+            out.by_format[tag.index()] =
+                query_format_modifiers(instance, physical, vk_format(tag), tag.can_direct_sample());
+        }
+        out
     }
-    let mut out = DeviceModifiers::empty();
-    for tag in VkFormatTag::ALL {
-        out.by_format[tag.index()] =
-            query_format_modifiers(instance, physical, vk_format(tag), tag.can_direct_sample());
-    }
-    out
 }
 
 #[allow(unsafe_code)]
@@ -273,12 +300,26 @@ fn query_importable(
 /// render node when `VK_EXT_physical_device_drm` is available on `device`.
 #[allow(unsafe_code)]
 pub(super) fn render_gpu_info(device: &rune_gpu::Device) -> Option<super::RenderGpuInfo> {
-    let instance = device.try_raw_vk_instance()?;
-    let physical = device.try_raw_physical_device()?;
-    // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
-    let vendor_id = unsafe { instance.get_physical_device_properties(physical).vendor_id };
-    let render_node = query_render_node(instance, physical);
-    Some(super::RenderGpuInfo { vendor_id, render_node })
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: borrows wgpu-hal's Vulkan device only for read-only property queries.
+        let hal = unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }?;
+        let instance = hal.shared_instance().raw_instance();
+        let physical = hal.raw_physical_device();
+        // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
+        let vendor_id = unsafe { instance.get_physical_device_properties(physical).vendor_id };
+        let render_node = query_render_node(instance, physical);
+        Some(super::RenderGpuInfo { vendor_id, render_node })
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        let instance = device.try_raw_vk_instance()?;
+        let physical = device.try_raw_physical_device()?;
+        // SAFETY: plain Vulkan 1.0 read-only query on live instance and physical device handles.
+        let vendor_id = unsafe { instance.get_physical_device_properties(physical).vendor_id };
+        let render_node = query_render_node(instance, physical);
+        Some(super::RenderGpuInfo { vendor_id, render_node })
+    }
 }
 
 #[allow(unsafe_code)]
@@ -300,6 +341,10 @@ fn query_render_node(instance: &vk::Instance, physical: vk::PhysicalDevice) -> O
     }
 }
 
+/// Drop callback owning an imported `VkImage` and its backing memory, invoked by wgpu/wgpu-hal
+/// only after the wrapped texture drops.
+type DropCallback = Box<dyn FnOnce() + Send + Sync>;
+
 /// Imports `buffer`'s explicit-modifier dmabuf plane(s) into a `wgpu_hal` Vulkan texture according
 /// to `plan` (`SAMPLED` direct-sample with optional alpha-to-one swizzle, or `TRANSFER_SRC` copy
 /// fallback), returning the wrapped HAL texture and its raw `VkImage` handle.
@@ -311,13 +356,98 @@ pub(super) fn import_vk_image(
     desc: &rune_gpu::TextureDescriptor<'_>,
     initial_layout: vk::ImageLayout,
 ) -> Result<(rune_gpu::Texture, vk::Image), String> {
-    let (Some(instance), Some(physical), Some(raw_device)) = (
-        device.try_raw_vk_instance(),
-        device.try_raw_physical_device(),
-        device.try_raw_vk_device(),
-    ) else {
-        return Err("dmabufs need Rune's Vulkan backend".to_string());
+    let view_components = match plan.mode {
+        ImportMode::DirectSample { opaque_alpha: true } => vk::ComponentMapping {
+            r: vk::ComponentSwizzle::IDENTITY,
+            g: vk::ComponentSwizzle::IDENTITY,
+            b: vk::ComponentSwizzle::IDENTITY,
+            a: vk::ComponentSwizzle::ONE,
+        },
+        _ => vk::ComponentMapping::default(),
     };
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: borrows wgpu-hal's Vulkan device only for creating/wrapping the imported image.
+        let Some(hal) = (unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }) else {
+            return Err("dmabufs need wgpu's Vulkan backend".to_string());
+        };
+        let instance = hal.shared_instance().raw_instance();
+        let physical = hal.raw_physical_device();
+        let raw_device = hal.raw_device();
+        let (image, drop_cb) =
+            create_bound_image(instance, physical, raw_device, buffer, plan)?;
+        let usage = match initial_layout {
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => rune_gpu::TextureUses::RESOURCE,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => rune_gpu::TextureUses::COPY_SRC,
+            _ => return Err("unsupported dmabuf texture layout".to_string()),
+        };
+        let hal_desc = rune_gpu::hal::TextureDescriptor {
+            label: desc.label,
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            dimension: desc.dimension,
+            format: desc.format,
+            usage,
+            memory_flags: rune_gpu::hal::MemoryFlags::empty(),
+            view_formats: desc.view_formats.to_vec(),
+        };
+        // SAFETY: `image` and its imported memory were created on this wgpu-hal Vulkan device to
+        // match `desc`/`hal_desc`; `drop_cb` keeps them alive until wgpu drops the texture, and
+        // `view_components` is only used on sampled-only opaque images (see `plan_import`).
+        let raw = unsafe {
+            hal.texture_from_raw_with_components(
+                image,
+                &hal_desc,
+                Some(drop_cb),
+                rune_gpu::hal::vulkan::TextureMemory::External,
+                view_components,
+            )
+        };
+        drop(hal);
+        // SAFETY: `raw` wraps the `VkImage` created on this device matching `desc`, and its
+        // storage is in the `usage` layout tracked by wgpu.
+        let texture = unsafe {
+            device.create_texture_from_hal::<rune_gpu::hal::api::Vulkan>(raw, desc, usage)
+        };
+        Ok((texture, image))
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        let (Some(instance), Some(physical), Some(raw_device)) = (
+            device.try_raw_vk_instance(),
+            device.try_raw_physical_device(),
+            device.try_raw_vk_device(),
+        ) else {
+            return Err("dmabufs need Rune's Vulkan backend".to_string());
+        };
+        let (image, drop_cb) =
+            create_bound_image(instance, physical, raw_device, buffer, plan)?;
+        // SAFETY: `image` and its backing memory were created on `device` matching `desc` and
+        // remain valid until `drop_cb` runs; `view_components` is only used with sampled-only
+        // images for opaque direct samples.
+        let texture = unsafe {
+            device.texture_from_vk_image_with_components(
+                image,
+                desc,
+                Some(drop_cb),
+                view_components,
+                initial_layout,
+            )
+        };
+        Ok((texture, image))
+    }
+}
+
+/// Creates `buffer`'s external-memory `VkImage` and binds its dmabuf plane memory to `raw_device`.
+#[allow(unsafe_code)]
+fn create_bound_image(
+    instance: &vk::Instance,
+    physical: vk::PhysicalDevice,
+    raw_device: &vk::Device,
+    buffer: &DmabufBuffer,
+    plan: ImportPlan,
+) -> Result<(vk::Image, DropCallback), String> {
     // Per Vulkan spec `VUID-VkImageDrmFormatModifierExplicitCreateInfoEXT-size-02267`, `size`,
     // `array_pitch`, and `depth_pitch` must be 0 for single-layer 2D images.
     let layouts: Vec<vk::SubresourceLayout> = buffer
@@ -350,15 +480,6 @@ pub(super) fn import_vk_image(
         ImportMode::DirectSample { .. } => vk::ImageUsageFlags::SAMPLED,
         ImportMode::Copy => vk::ImageUsageFlags::TRANSFER_SRC,
     };
-    let view_components = match plan.mode {
-        ImportMode::DirectSample { opaque_alpha: true } => vk::ComponentMapping {
-            r: vk::ComponentSwizzle::IDENTITY,
-            g: vk::ComponentSwizzle::IDENTITY,
-            b: vk::ComponentSwizzle::IDENTITY,
-            a: vk::ComponentSwizzle::ONE,
-        },
-        _ => vk::ComponentMapping::default(),
-    };
     let mut create_info = vk::ImageCreateInfo {
         flags,
         image_type: vk::ImageType::TYPE_2D,
@@ -378,55 +499,67 @@ pub(super) fn import_vk_image(
     let image = unsafe {
         vk::push_next(&mut create_info, &mut ext_info);
         vk::push_next(&mut create_info, &mut drm_info);
-        raw_device.create_image(&create_info)
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        let created = raw_device.create_image(&create_info, None);
+        #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+        let created = raw_device.create_image(&create_info);
+        created
     }
     .map_err(|e| format!("create dmabuf VkImage: {e}"))?;
 
     match plan.binding {
-        BindingPlan::SinglePlane | BindingPlan::NonDisjointMultiPlane => bind_single_allocation(
-            device,
-            instance,
-            physical,
-            raw_device,
-            image,
-            buffer,
-            desc,
-            view_components,
-            initial_layout,
-        ),
-        BindingPlan::DisjointMultiPlane => bind_disjoint_allocations(
-            device,
-            instance,
-            physical,
-            raw_device,
-            image,
-            buffer,
-            desc,
-            view_components,
-            initial_layout,
-        ),
+        BindingPlan::SinglePlane | BindingPlan::NonDisjointMultiPlane => {
+            bind_single_allocation(instance, physical, raw_device, image, buffer)
+        }
+        BindingPlan::DisjointMultiPlane => {
+            bind_disjoint_allocations(instance, physical, raw_device, image, buffer)
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn destroy_image(raw_device: &vk::Device, image: vk::Image) {
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: caller guarantees `image` is live on `raw_device` and no longer in use.
+        unsafe { raw_device.destroy_image(image, None) };
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        // SAFETY: caller guarantees `image` is live on `raw_device` and no longer in use.
+        unsafe { raw_device.destroy_image(image) };
+    }
+}
+
+#[allow(unsafe_code)]
+unsafe fn free_memory(raw_device: &vk::Device, memory: vk::DeviceMemory) {
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    {
+        // SAFETY: caller guarantees `memory` is live on `raw_device` and no longer in use.
+        unsafe { raw_device.free_memory(memory, None) };
+    }
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    {
+        // SAFETY: caller guarantees `memory` is live on `raw_device` and no longer in use.
+        unsafe { raw_device.free_memory(memory) };
     }
 }
 
 #[allow(unsafe_code, clippy::too_many_arguments)]
 fn bind_single_allocation(
-    device: &rune_gpu::Device,
     instance: &vk::Instance,
     physical: vk::PhysicalDevice,
     raw_device: &vk::Device,
     image: vk::Image,
     buffer: &DmabufBuffer,
-    desc: &rune_gpu::TextureDescriptor<'_>,
-    view_components: vk::ComponentMapping,
-    initial_layout: vk::ImageLayout,
-) -> Result<(rune_gpu::Texture, vk::Image), String> {
+) -> Result<(vk::Image, DropCallback), String> {
     // SAFETY: `image` is a live non-disjoint `VkImage` created on `raw_device`.
     let req = unsafe { raw_device.get_image_memory_requirements(image) };
     let fd = match buffer.planes[0].fd.try_clone() {
         Ok(fd) => fd,
         Err(e) => {
             // SAFETY: destroys the unbound `VkImage` on error.
-            unsafe { raw_device.destroy_image(image) };
+            unsafe { destroy_image(raw_device, image) };
             return Err(format!("dup dmabuf: {e}"));
         }
     };
@@ -442,7 +575,7 @@ fn bind_single_allocation(
         Ok(mem) => mem,
         Err(e) => {
             // SAFETY: destroys the unbound `VkImage` on error.
-            unsafe { raw_device.destroy_image(image) };
+            unsafe { destroy_image(raw_device, image) };
             return Err(e);
         }
     };
@@ -450,54 +583,39 @@ fn bind_single_allocation(
     if let Err(e) = unsafe { raw_device.bind_image_memory(image, memory, 0) } {
         // SAFETY: frees imported memory and destroys `image` on bind failure.
         unsafe {
-            raw_device.free_memory(memory);
-            raw_device.destroy_image(image);
+            free_memory(raw_device, memory);
+            destroy_image(raw_device, image);
         }
         return Err(format!("bind dmabuf memory: {e}"));
     }
     let drop_device = raw_device.clone();
-    let drop_cb: Box<dyn FnOnce() + Send + Sync> = Box::new(move || {
+    let drop_cb: DropCallback = Box::new(move || {
         // SAFETY: invoked after all GPU work referencing `image` completes while
         // `drop_device` (`VkDevice`) is still alive.
         unsafe {
-            drop_device.destroy_image(image);
-            drop_device.free_memory(memory);
+            destroy_image(&drop_device, image);
+            free_memory(&drop_device, memory);
         }
     });
-    // SAFETY: `image` and dedicated `memory` belong to `device`, match `desc`, and stay alive
-    // until `drop_cb` runs.
-    let tex = unsafe {
-        device.texture_from_vk_image_with_components(
-            image,
-            desc,
-            Some(drop_cb),
-            view_components,
-            initial_layout,
-        )
-    };
-    Ok((tex, image))
+    Ok((image, drop_cb))
 }
 
 #[allow(unsafe_code, clippy::too_many_arguments)]
 fn bind_disjoint_allocations(
-    device: &rune_gpu::Device,
     instance: &vk::Instance,
     physical: vk::PhysicalDevice,
     raw_device: &vk::Device,
     image: vk::Image,
     buffer: &DmabufBuffer,
-    desc: &rune_gpu::TextureDescriptor<'_>,
-    view_components: vk::ComponentMapping,
-    initial_layout: vk::ImageLayout,
-) -> Result<(rune_gpu::Texture, vk::Image), String> {
+) -> Result<(vk::Image, DropCallback), String> {
     let mut memories = Vec::with_capacity(buffer.planes.len());
     let cleanup = |mems: &[vk::DeviceMemory]| {
         // SAFETY: frees only memories and the unbound `image` allocated in this call.
         unsafe {
             for &m in mems {
-                raw_device.free_memory(m);
+                free_memory(raw_device, m);
             }
-            raw_device.destroy_image(image);
+            destroy_image(raw_device, image);
         }
     };
     for (i, plane) in buffer.planes.iter().enumerate() {
@@ -545,7 +663,7 @@ fn bind_disjoint_allocations(
         vk::BindImagePlaneMemoryInfo { plane_aspect: MEMORY_PLANE_ASPECTS[2], ..Default::default() },
         vk::BindImagePlaneMemoryInfo { plane_aspect: MEMORY_PLANE_ASPECTS[3], ..Default::default() },
     ];
-    let bind_infos: Vec<vk::BindImageMemoryInfo> = memories
+    let bind_infos: Vec<_> = memories
         .iter()
         .zip(plane_infos.iter_mut())
         .map(|(&memory, plane_info)| {
@@ -567,28 +685,17 @@ fn bind_disjoint_allocations(
         return Err(format!("bind disjoint dmabuf memory: {e}"));
     }
     let drop_device = raw_device.clone();
-    let drop_cb: Box<dyn FnOnce() + Send + Sync> = Box::new(move || {
+    let drop_cb: DropCallback = Box::new(move || {
         // SAFETY: invoked after all GPU work referencing `image` completes while
         // `drop_device` (`VkDevice`) is still alive.
         unsafe {
-            drop_device.destroy_image(image);
+            destroy_image(&drop_device, image);
             for mem in memories {
-                drop_device.free_memory(mem);
+                free_memory(&drop_device, mem);
             }
         }
     });
-    // SAFETY: `image` and all plane memories belong to `device`, match `desc`, and stay alive
-    // until `drop_cb` runs.
-    let tex = unsafe {
-        device.texture_from_vk_image_with_components(
-            image,
-            desc,
-            Some(drop_cb),
-            view_components,
-            initial_layout,
-        )
-    };
-    Ok((tex, image))
+    Ok((image, drop_cb))
 }
 
 #[allow(unsafe_code, clippy::too_many_arguments)]
@@ -607,9 +714,28 @@ fn allocate_dmabuf_memory(
     let raw_fd = fd.into_raw_fd();
     let mut fd_props = vk::MemoryFdPropertiesKHR::default();
     // SAFETY: `raw_fd` is a live dup'd dmabuf descriptor on `raw_device`.
-    if let Err(e) = unsafe {
-        raw_device.get_memory_fd_properties(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT, raw_fd, &mut fd_props)
-    } {
+    let fd_props_result = unsafe {
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        {
+            let ext = rune_gpu::ash::khr::external_memory_fd::Device::new(instance, raw_device);
+            // SAFETY: `raw_fd` is a live dup'd dmabuf descriptor on `raw_device`.
+            ext.get_memory_fd_properties(
+                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                raw_fd,
+                &mut fd_props,
+            )
+        }
+        #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+        {
+            // SAFETY: `raw_fd` is a live dup'd dmabuf descriptor on `raw_device`.
+            raw_device.get_memory_fd_properties(
+                vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
+                raw_fd,
+                &mut fd_props,
+            )
+        }
+    };
+    if let Err(e) = fd_props_result {
         // SAFETY: Vulkan did not consume `raw_fd`; close it to avoid leaking.
         unsafe { libc::close(raw_fd) };
         return Err(format!("query dmabuf memory properties: {e}"));
@@ -643,7 +769,11 @@ fn allocate_dmabuf_memory(
             dedicated_info.image = img;
             vk::push_next(&mut alloc_info, &mut dedicated_info);
         }
-        raw_device.allocate_memory(&alloc_info)
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        let allocated = raw_device.allocate_memory(&alloc_info, None);
+        #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+        let allocated = raw_device.allocate_memory(&alloc_info);
+        allocated
     } {
         Ok(memory) => Ok(memory),
         Err(e) => {

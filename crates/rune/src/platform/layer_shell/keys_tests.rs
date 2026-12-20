@@ -80,6 +80,7 @@ fn spawn_interactivity_compositor_with_seat(
                     (1u32, "wl_compositor", 6u32),
                     (2, "zwlr_layer_shell_v1", shell_version),
                     (3, "wl_seat", 8),
+                    (4, "zwp_text_input_manager_v3", 1),
                 ] {
                     let mut p = Vec::new();
                     push_u32(&mut p, name);
@@ -343,6 +344,37 @@ fn on_demand_starts_interactive_on_v4_releases_to_none_and_re_enables_on_request
         assert_eq!(*post_commits.lock().unwrap(), vec![Vec::<u32>::new()]);
     }
 
+    Ok(())
+}
+
+#[test]
+fn on_demand_holds_exclusive_keys_only_during_ime_and_respects_release() -> std::io::Result<()> {
+    let (client, server) = UnixStream::pair()?;
+    let (first_commits, post_commits, server_thread) = spawn_interactivity_compositor(server, 4);
+    let Ok(host) = Connection::from_socket(client) else { return Ok(()); };
+    let display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
+        NonNull::new(host.display().id().as_ptr().cast()).unwrap(),
+    ));
+    let options = OverlayOptions { keys: KeyPolicy::OnDemand, hold_keys_for_ime: true, ..Default::default() };
+    let mut layer = super::LayerSurface::new(display, "ondemand-ime", test_placement(), false, &options, None, false)
+        .expect("initial on-demand surface");
+    let ime = |set_allowed| crate::input::host_events::ImeStep {
+        cancel: false, set_allowed, set_purpose: None, cursor_area: None,
+    };
+    let _ = layer.sync_ime(ime(None));
+    let _ = layer.sync_ime(ime(Some(true)));
+    let _ = layer.request_keys();
+    let _ = layer.sync_ime(ime(Some(false)));
+    let _ = layer.sync_ime(ime(Some(true)));
+    let _ = layer.release_keys();
+    let _ = layer.sync_ime(ime(Some(false)));
+    let _ = layer.request_keys();
+    drop((layer, host));
+    server_thread.join().unwrap();
+    assert_eq!(*first_commits.lock().unwrap(), vec![vec![2]]);
+    // OnDemand -> Exclusive; still Exclusive on a repeated request; back to OnDemand
+    // on editor blur. Releasing to None must not be undone by the delayed IME disable.
+    assert_eq!(*post_commits.lock().unwrap(), vec![vec![1, 1, 2, 1, 0, 2]]);
     Ok(())
 }
 

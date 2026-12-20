@@ -79,6 +79,7 @@ use super::*;
         112 => "rotate-x",
         113 => "shape-mix",
         114 => "press-scale-y",
+        115 => "cache-frost",
         _ => "custom",
     }
 }
@@ -114,6 +115,8 @@ use super::*;
 #[doc(hidden)] pub const P_MOTION_BLUR: Prop<rune_motion::Vec2> = Prop::custom(108, PropClass::Other);
 /// `El::live_motion_blur_affine`'s presented affine smear `[dx, dy, d_angle, d_scale]`.
 #[doc(hidden)] pub const P_MOTION_BLUR_AFFINE: Prop<rune_motion::Corners> = Prop::custom(109, PropClass::Other);
+/// `El::live_cache_frost` strength, applied only when compositing the layer.
+#[doc(hidden)] pub const P_CACHE_FROST: Prop<f32> = Prop::custom(115, PropClass::Other);
 /// `El::live_conic_angle`'s presented conic-gradient start angle, in radians.
 #[doc(hidden)] pub const P_CONIC_ANGLE: Prop<f32> = Prop::custom(110, PropClass::Rotation);
 /// `El::live_dash_phase`'s presented dashed-border phase, in logical points.

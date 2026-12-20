@@ -36,6 +36,7 @@ fn count_switches(items: &[ScheduledDrawPayload], is_lcd_pass: bool) -> usize {
             ScheduledDrawPayload::Compact { is_lcd, unfaded, .. } => {
                 (1u8, HoistKey::for_compact(is_lcd, is_lcd_pass, unfaded) as u8, 0u8)
             }
+            ScheduledDrawPayload::SolidRect { .. } => (2u8, 0u8, 0u8),
         };
         if prev != Some(tag) {
             switches += 1;
@@ -464,7 +465,7 @@ fn general_wide_rect_and_short_glyphs_hoist_with_compact_glyphs_and_coalesce() {
                 ScheduledDrawPayload::Compact { compact_start, compact_end, .. } => {
                     Some(compact_end - compact_start)
                 }
-                ScheduledDrawPayload::Wide { .. } => None,
+                ScheduledDrawPayload::Wide { .. } | ScheduledDrawPayload::SolidRect { .. } => None,
             })
             .sum();
         assert_eq!(compact_glyphs, 24 * 24);

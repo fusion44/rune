@@ -220,6 +220,7 @@ fn carry_declarative_live(
                     crate::live::Property::DashPhase => { scene.store_mut().remove(old.id, P_DASH_PHASE); }
                     crate::live::Property::WidthFrac => { scene.store_mut().remove(old.id, P_W_FRAC); }
                     crate::live::Property::HeightFrac => { scene.store_mut().remove(old.id, P_H_FRAC); }
+                    crate::live::Property::CacheFrost => { scene.store_mut().remove(old.id, P_CACHE_FROST); }
                     crate::live::Property::Width => { scene.store_mut().remove(old.id, P_LIVE_W); }
                     crate::live::Property::Height => { scene.store_mut().remove(old.id, P_LIVE_H); }
                     _ => {}

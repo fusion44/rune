@@ -1,6 +1,4 @@
-//! Wire-level tests for `wl_touch` events on a Wayland layer-shell surface, verifying that
-//! `wl_touch.cancel` emits `Input::Cancel` (never `Input::Button(false)` or `Input::Leave`) and
-//! that an idle cancel emits nothing.
+//! Wire-level tests for native touch phases and Wayland event time on a layer-shell surface.
 
 use std::io::Read;
 use std::os::unix::net::UnixStream;
@@ -9,23 +7,17 @@ use std::ptr::NonNull;
 use rune_wayland::{Connection, Proxy};
 use winit::raw_window_handle::{RawDisplayHandle, WaylandDisplayHandle};
 
-use super::{Input, LayerSurface};
+use super::{Input, LayerSurface, touch::Sample};
 use crate::el::Align;
 use crate::overlay::{Placement, ScreenEdge};
 use crate::platform::wayland::wire_test_support::{host_read_once, push_str, push_u32, send_msg, u32_at};
-use crate::OverlayOptions;
+use crate::{OverlayOptions, TouchPhase::{Cancelled, Ended, Moved, Started}};
 
-fn describe(input: &[Input]) -> Vec<String> {
-    input
-        .iter()
-        .map(|ev| match ev {
-            Input::Move(x, y) => format!("move({x},{y})"),
-            Input::Button(down) => format!("button({down})"),
-            Input::Leave => "leave".into(),
-            Input::Cancel => "cancel".into(),
-            _ => "other".into(),
-        })
-        .collect()
+fn samples(input: &[Input]) -> Vec<Sample> {
+    input.iter().map(|event| match event {
+        Input::Touch(sample) => *sample,
+        _ => panic!("a touchscreen event reached the mouse or keyboard path"),
+    }).collect()
 }
 
 /// Sends `wl_touch.down` (opcode 0) on `touch_id` for `surface_id` at logical `(x, y)`.
@@ -75,7 +67,7 @@ fn send_touch_cancel(tx: &mut UnixStream, touch_id: u32) -> std::io::Result<()> 
 }
 
 #[test]
-fn wl_touch_cancel_emits_input_cancel_never_release_and_idle_cancel_is_ignored() -> std::io::Result<()> {
+fn wire_preserves_touch_phases_and_sample_times_even_when_events_arrive_together() -> std::io::Result<()> {
     let (client, mut server) = UnixStream::pair()?;
     let mut server_tx = server.try_clone()?;
 
@@ -164,30 +156,30 @@ fn wl_touch_cancel_emits_input_cancel_never_release_and_idle_cancel_is_ignored()
     // 1. Cancel with no active finger emits nothing (does not disrupt pointer drags).
     send_touch_cancel(&mut server_tx, touch_id)?;
     host_read_once(&host);
-    assert!(describe(&layer.dispatch().input).is_empty(), "idle wl_touch.cancel must emit nothing");
+    assert!(samples(&layer.dispatch().input).is_empty(), "idle wl_touch.cancel must emit nothing");
 
-    // 2. Touch down -> drag motion -> wl_touch.cancel emits Move, Button(true), Move, Cancel
-    //    (and never Button(false) or Leave).
-    send_touch_down(&mut server_tx, touch_id, 10, 100, surface_id, 0, 10, 12)?;
-    send_touch_motion(&mut server_tx, touch_id, 110, 0, 34, 18)?;
+    // All events are read in one turn, across the Wayland timestamp wrap.
+    send_touch_down(&mut server_tx, touch_id, 10, u32::MAX - 5, surface_id, 0, 10, 12)?;
+    send_touch_down(&mut server_tx, touch_id, 11, u32::MAX - 2, surface_id, 1, 60, 12)?;
+    send_touch_motion(&mut server_tx, touch_id, 4, 0, 34, 18)?;
     send_touch_cancel(&mut server_tx, touch_id)?;
     host_read_once(&host);
-    let got = describe(&layer.dispatch().input);
-    assert_eq!(
-        got,
-        vec!["move(10,12)", "button(true)", "move(34,18)", "cancel"],
-        "wl_touch.cancel must produce Input::Cancel instead of Leave + Button(false)"
-    );
+    assert_eq!(samples(&layer.dispatch().input), [
+        Sample { id: 0, phase: Started, x: 10., y: 12., time: 0., last: false },
+        Sample { id: 1, phase: Started, x: 60., y: 12., time: 0., last: false },
+        Sample { id: 0, phase: Moved, x: 34., y: 18., time: 0.010, last: false },
+        Sample { id: 1, phase: Cancelled, x: 60., y: 12., time: 0., last: false },
+        Sample { id: 0, phase: Cancelled, x: 34., y: 18., time: 0.010, last: true },
+    ]);
 
-    // 3. A subsequent normal tap after cancel produces Move, Button(true), Button(false), Leave.
-    send_touch_down(&mut server_tx, touch_id, 11, 200, surface_id, 1, 20, 25)?;
-    send_touch_up(&mut server_tx, touch_id, 12, 220, 1)?;
+    // A subsequent normal tap ends with its last position and the actual lift time.
+    send_touch_down(&mut server_tx, touch_id, 12, 200, surface_id, 1, 20, 25)?;
+    send_touch_up(&mut server_tx, touch_id, 13, 220, 1)?;
     host_read_once(&host);
-    assert_eq!(
-        describe(&layer.dispatch().input),
-        vec!["move(20,25)", "button(true)", "button(false)", "leave"],
-        "a normal tap after cancel must deliver press, release, and leave"
-    );
+    assert_eq!(samples(&layer.dispatch().input), [
+        Sample { id: 1, phase: Started, x: 20., y: 25., time: 0., last: false },
+        Sample { id: 1, phase: Ended, x: 20., y: 25., time: 0.020, last: true },
+    ]);
 
     drop(layer);
     drop(host);

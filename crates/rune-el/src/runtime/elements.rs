@@ -61,6 +61,8 @@ pub struct ElementInfo {
     /// Additive blur culling margin in logical points, including scaled ancestor sigmas.
     /// Three times this value bounds filter support; it is not the equivalent Gaussian sigma.
     pub blur: f32,
+    /// Presented normalized [`El::live_cache_frost`] strength; zero under Reduce Transparency.
+    pub cache_frost: f32,
     /// Presented backdrop blur standard deviation in logical points ([`El::backdrop_blur`]);
     /// `0.0` when unset or disabled by [`Cx::system_reduced_transparency`](crate::Cx::system_reduced_transparency).
     pub backdrop_blur: f32,

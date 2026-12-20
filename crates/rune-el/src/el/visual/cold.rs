@@ -232,6 +232,10 @@ pub struct VisualRareExtra {
     #[doc(hidden)] pub group_motion: Option<Rc<(Anim, Anim)>>,
     /// Optional app-supplied key mixed into the cached subtree's signature (`El::cache_key`).
     #[doc(hidden)] pub cache_key: Option<u64>,
+    /// Speculatively rasterize the settled subtree outside the viewport (`El::cache_ahead`).
+    #[doc(hidden)] pub cache_ahead: bool,
+    /// Prepare the frost filter at zero mix when settled (`El::live_cache_frost_ahead`).
+    #[doc(hidden)] pub frost_ahead: bool,
     /// The curve `El::scale` changes on.
     #[doc(hidden)] pub scale_motion: Option<Box<Anim>>,
     /// The curve `El::rotate` changes on.
@@ -605,6 +609,8 @@ impl Empty for VisualRareExtra {
         group_focus: None,
         group_motion: None,
         cache_key: None,
+        cache_ahead: false,
+        frost_ahead: false,
         scale_motion: None,
         rotate_motion: None,
         rotate_y_motion: None,

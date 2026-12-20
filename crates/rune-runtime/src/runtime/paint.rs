@@ -34,3 +34,17 @@ pub use build::snapshot::types::{
     UnsupportedPaint,
 };
 #[doc(hidden)] pub use state::{HostCaretDraw, HostDotCycleDraw};
+
+impl RuntimeCore {
+    /// Presented normalized [`El::live_cache_frost`] strength; zero under Reduce Transparency.
+    #[doc(hidden)]
+    pub fn cache_frost(&self, node: &Node) -> Option<f32> {
+        if node.vis_flags.cache() {
+            self.scene.get(node.id, P_CACHE_FROST).map(|v| {
+                if self.host.system_reduced_transparency || v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
+            })
+        } else {
+            None
+        }
+    }
+}

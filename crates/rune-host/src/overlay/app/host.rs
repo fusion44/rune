@@ -170,6 +170,7 @@ impl Drop for OverlayHost {
         on_created,
         on_availability,
         poll,
+        layer_observer,
         compositor,
         setup,
         mut runtime,
@@ -197,6 +198,7 @@ impl Drop for OverlayHost {
         release_after,
         rest_after,
         renderer,
+        cache_budget,
         pointer_edge,
         sizing,
         min_size,
@@ -296,6 +298,7 @@ impl Drop for OverlayHost {
     core.pointer_dispatch = pointer_dispatch;
     core.on_materials = on_materials;
     core.requested_renderer = renderer;
+    core.cache_budget = cache_budget;
     core.sizing = sizing::SizingConfig {
         mode: sizing,
         min_size,
@@ -314,7 +317,7 @@ impl Drop for OverlayHost {
     core.wayland_surface = wayland_surface;
 
     let after_hidden_slot = AfterHiddenSlot::new(shared.clone());
-    let after_presented_slot = AfterPresentedSlot::new(shared.clone());
+    let after_presented_slot = AfterPresentedSlot::new(shared.clone(), layer_observer);
     let after_committed_slot = AfterCommittedSlot::new(shared.clone());
     let typed = TypedOverlayApp {
         rt,

@@ -322,11 +322,12 @@ pub fn needed_layer_features(instances: &[Instance]) -> (bool, bool, bool) {
                     let turn = i.layer_transform().is_some();
                     let hole = if cache { [0.0; 4] } else { i.radii };
                     plus_lighter |= additive;
-                    blur |= sigma > 0.0;
+                    let frost = i.layer_frost();
+                    blur |= sigma > 0.0 || frost[0] > 0.0 || (cache && i.layer_frost_ahead() && frost[1] > 0.0);
                     isolation |= i.layer_isolated()
                         || !blend_mode.is_normal()
                         || spec_isolates(
-                            cache,
+                            cache || frost[0] > 0.0,
                             shader,
                             opacity,
                             blend,

@@ -1,7 +1,5 @@
-//! Every short sequence through the layer surface's two machines, since both are fed by events
-//! whose order the compositor chooses: a configure, a preferred scale and a close can arrive in
-//! any order, as can a finger's down, motion, lift and cancel. Touch is checked against a
-//! transcription of the code it replaced, so the conversion can't quietly change what an app sees.
+//! The compositor can interleave configure, scale and close, as well as native
+//! finger down, motion, lift and cancel.
 
 use super::{readiness, scale::SurfaceScale, touch};
 
@@ -18,103 +16,31 @@ fn each_sequence<T: Copy>(alphabet: &[T], depth: usize, seq: &mut Vec<T>, each: 
     }
 }
 
-/// The old `touch_id: Option<i32>` and the input it pushed, transcribed.
-#[derive(Default)]
-struct OldTouch {
-    id: Option<i32>,
-}
-
-impl OldTouch {
-    fn step(&mut self, event: touch::Event) -> Vec<touch::Effect> {
-        use touch::Effect;
-        match event {
-            touch::Event::Down { id, x, y } if self.id.is_none() => {
-                self.id = Some(id);
-                vec![Effect::Move(x, y), Effect::Press]
-            }
-            touch::Event::Motion { id, x, y } if self.id == Some(id) => vec![Effect::Move(x, y)],
-            touch::Event::Up { id } if self.id == Some(id) => {
-                self.id = None;
-                vec![Effect::Release, Effect::Leave]
-            }
-            touch::Event::Cancel if self.id.is_some() => {
-                self.id = None;
-                vec![Effect::Cancel]
-            }
-            touch::Event::Gone => {
-                self.id = None;
-                Vec::new()
-            }
-            _ => Vec::new(),
-        }
-    }
-}
-
 #[test]
-fn every_touch_sequence_matches_what_the_old_finger_did() {
-    use touch::{Effect, Event};
-    let alphabet = [
-        Event::Down { id: 0, x: 1.0, y: 2.0 },
-        Event::Down { id: 1, x: 3.0, y: 4.0 },
-        Event::Motion { id: 0, x: 5.0, y: 6.0 },
-        Event::Motion { id: 1, x: 7.0, y: 8.0 },
-        Event::Up { id: 0 },
-        Event::Up { id: 1 },
-        Event::Cancel,
-        Event::Gone,
-    ];
-    each_sequence(&alphabet, 5, &mut Vec::new(), &mut |seq| {
-        let (mut finger, mut old) = (touch::State::default(), OldTouch::default());
-        let (mut presses, mut ends, mut orphaned) = (0usize, 0usize, 0usize);
-        for (i, &event) in seq.iter().enumerate() {
-            // The seat going away lifts the finger without a release or cancel: the only press
-            // that ends without one.
-            if event == Event::Gone && old.id.is_some() {
-                orphaned += 1;
-            }
-            let got: Vec<Effect> = touch::step(&mut finger, event).into_iter().collect();
-            assert_eq!(got, old.step(event), "event {i} of {seq:?}");
-            for effect in &got {
-                match effect {
-                    Effect::Press => presses += 1,
-                    Effect::Release | Effect::Cancel => ends += 1,
-                    Effect::Move(..) | Effect::Leave => {}
-                }
-            }
-            assert_eq!(matches!(finger, touch::State::Down { .. }), old.id.is_some(), "finger after {seq:?}");
-            if let (touch::State::Down { id }, Some(old_id)) = (finger, old.id) {
-                assert_eq!(id, old_id, "finger after {seq:?}");
-            }
-            // One finger: it never ends a press twice, and only a vanished seat leaves one behind.
-            assert!(ends <= presses && presses - ends <= 1 + orphaned, "presses {presses}, ends {ends}, orphaned {orphaned} in {seq:?}");
-        }
-    });
-}
-
-#[test]
-fn a_cancelled_finger_emits_cancel_and_never_release() {
-    use touch::{Effect, Event};
-    let mut finger = touch::State::default();
-    assert!(
-        touch::step(&mut finger, Event::Cancel).is_empty(),
-        "cancel with no active finger must emit nothing"
-    );
-    let down: Vec<Effect> = touch::step(&mut finger, Event::Down { id: 0, x: 1.0, y: 2.0 }).into_iter().collect();
-    assert_eq!(down, [Effect::Move(1.0, 2.0), Effect::Press]);
-    let motion: Vec<Effect> = touch::step(&mut finger, Event::Motion { id: 0, x: 9.0, y: 2.0 }).into_iter().collect();
-    assert_eq!(motion, [Effect::Move(9.0, 2.0)]);
-
-    let got: Vec<Effect> = touch::step(&mut finger, Event::Cancel).into_iter().collect();
-    assert_eq!(got, [Effect::Cancel], "a cancel ends the press as Cancel, never Release or Leave");
-    assert_eq!(finger, touch::State::Up);
-
-    // Late Up or redundant Cancel after Cancel emits nothing.
-    assert!(touch::step(&mut finger, Event::Up { id: 0 }).is_empty());
-    assert!(touch::step(&mut finger, Event::Cancel).is_empty());
-
-    // A new touch after Cancel starts cleanly.
-    let next: Vec<Effect> = touch::step(&mut finger, Event::Down { id: 1, x: 4.0, y: 5.0 }).into_iter().collect();
-    assert_eq!(next, [Effect::Move(4.0, 5.0), Effect::Press]);
+fn touch_contacts_keep_independent_positions_and_release_times() {
+    use crate::TouchPhase::{Cancelled, Ended, Moved, Started};
+    use touch::{Event, Sample};
+    let mut contacts = touch::State::default();
+    let mut input = |event| {
+        let mut samples = Vec::new();
+        touch::step(&mut contacts, event, |sample| samples.push(sample));
+        samples
+    };
+    assert_eq!(input(Event::Down { id: 1, x: 10., y: 20., time: 100 })[0].phase, Started);
+    assert_eq!(input(Event::Down { id: 2, x: 0., y: 0., time: 110 })[0].id, 2);
+    assert!(input(Event::Motion { id: 3, x: 0., y: 0., time: 111 }).is_empty());
+    assert_eq!(input(Event::Motion { id: 1, x: 15., y: 25., time: 120 })[0].phase, Moved);
+    assert_eq!(input(Event::Up { id: 1, time: 125 }), [
+        Sample { id: 1, x: 15., y: 25., time: 0.025, phase: Ended, last: false },
+    ]);
+    assert_eq!(input(Event::Motion { id: 2, x: 2., y: 4., time: 126 })[0].phase, Moved);
+    input(Event::Down { id: 1, x: 30., y: 40., time: 130 });
+    assert_eq!(input(Event::Cancel), [
+        Sample { id: 1, x: 30., y: 40., time: 0., phase: Cancelled, last: false },
+        Sample { id: 2, x: 2., y: 4., time: 0.016, phase: Cancelled, last: true },
+    ]);
+    assert!(input(Event::Up { id: 1, time: 140 }).is_empty());
+    assert!(input(Event::Cancel).is_empty());
 }
 
 /// The old `configured`/`scale`/`closed` fields, transcribed literally: `configured` was the

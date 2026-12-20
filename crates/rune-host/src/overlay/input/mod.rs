@@ -276,10 +276,6 @@ impl OverlayCore {
             }
         }
         let _ = self.file_dialog_due(app);
-        if app.rt().live_pending() || app.rt().text.async_fallbacks_ready() {
-            self.dirty = true;
-            self.release_frame_hold();
-        }
         self.drag_ends_due(app);
         let mut requests = staged.unwrap_or_else(|| {
             std::mem::take(&mut *crate::sync::lock_unpoisoned(&self.shared.requests))

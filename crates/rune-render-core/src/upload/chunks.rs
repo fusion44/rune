@@ -314,6 +314,10 @@ pub struct ChunkSlot {
     #[cfg_attr(not(any(feature = "uber-shaders", test)), allow(dead_code))]
     pub(crate) bounds: LocalBounds,
     pub(crate) block_bounds: Vec<LocalBounds>,
+    /// Per-instance solid-rect eligibility bitset for the GLES whole-span shortcut; allocated
+    /// only once the GLES solid-rect pinned pipeline is ready.
+    #[cfg(target_os = "linux")]
+    pub(crate) solid_rect_bits: Vec<u64>,
     pub(crate) compact_flags: u8,
     pub(crate) compact: Option<Box<ChunkCompactSlot>>,
 }
@@ -339,6 +343,8 @@ impl ChunkSlot {
             batches: Vec::new(),
             bounds: LocalBounds::Unbounded,
             block_bounds: Vec::new(),
+            #[cfg(target_os = "linux")]
+            solid_rect_bits: Vec::new(),
             compact_flags: 0,
             compact: None,
         }
@@ -721,6 +727,16 @@ impl ChunkArena {
                     + s.block_bounds
                         .capacity()
                         .saturating_mul(size_of::<LocalBounds>())
+                    + {
+                        #[cfg(target_os = "linux")]
+                        {
+                            s.solid_rect_bits.capacity().saturating_mul(size_of::<u64>())
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            0
+                        }
+                    }
                     + s.compact
                         .as_deref()
                         .map_or(0, |c| size_of::<ChunkCompactSlot>() + c.heap_bytes())

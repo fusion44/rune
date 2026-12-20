@@ -564,57 +564,71 @@ fn fragment_kind(i: Out) -> f32 {
     return i.params.y;
 }
 
+fn composite_layer(i: Out) -> vec4<f32> {
+    // Filters consume unmasked source pixels. Decode the same packed clip as primitives
+    // only here, on the completed layer, including the radius in word 3.
+    let screen_win = i.pos.xy + projection.xy;
+    var screen = screen_win;
+    var spatial_a = 1.0;
+    if (i.spatial_id != 0u) {
+        let sp = eval_spatial(i.spatial_id, screen_win);
+        spatial_a = sp.z;
+        if (!(spatial_a > 0.0)) {
+            return vec4<f32>(0.0);
+        }
+        screen = screen_win - sp.xy;
+    }
+    var p = screen - i.rect.xy;
+    // Float intermediates accumulate One/One without saturation. Saturate each texel before
+    // bilinear filtering and before applying this scope's opacity so resampling and nesting
+    // preserve plus-lighter's bounded coverage.
+    let additive = i.params.x == 1.0;
+    var color: vec4<f32>;
+    if (i.border.y != 0.0) {
+        // Turned: sample the upright contents where this pixel turns back to, bilinearly,
+        // with nothing outside the layer.
+        let q = screen - i.border.zw;
+        let c = cos(i.border.y);
+        let s = sin(i.border.y);
+        p = i.border.zw + vec2<f32>(c * q.x + s * q.y, c * q.y - s * q.x) - i.rect.xy;
+        let local = p - vec2<f32>(0.5);
+        let base = floor(local);
+        let f = local - base;
+        let t0 = vec2<i32>(base);
+        color = mix(mix(layer_texel(t0, i.rect.zw, additive), layer_texel(t0 + vec2<i32>(1, 0), i.rect.zw, additive), f.x),
+                    mix(layer_texel(t0 + vec2<i32>(0, 1), i.rect.zw, additive), layer_texel(t0 + vec2<i32>(1, 1), i.rect.zw, additive), f.x), f.y);
+    } else if (any(p < vec2<f32>(0.0)) || any(p >= i.rect.zw)) {
+        discard;
+    } else if (i.uv.z > 0.0) {
+        let local = p * i.uv.zw / i.rect.zw - vec2<f32>(0.5);
+        let hi = max(vec2<i32>(i.uv.zw) - vec2<i32>(1), vec2<i32>(0));
+        let base = floor(local);
+        let f = local - base;
+        let t0 = clamp(vec2<i32>(base), vec2<i32>(0), hi);
+        let t1 = clamp(vec2<i32>(base) + vec2<i32>(1, 1), vec2<i32>(0), hi);
+        color = mix(mix(layer_load(t0, additive), layer_load(vec2<i32>(t1.x, t0.y), additive), f.x),
+                    mix(layer_load(vec2<i32>(t0.x, t1.y), additive), layer_load(t1, additive), f.x), f.y);
+    } else {
+        color = layer_load(vec2<i32>(floor(p)), additive);
+    }
+    // The composite atlas holds the reduced frost image. Mix premultiplied
+    // colors before applying the layer opacity, clip and spatial transform.
+    if (i.fill.r > 0.0 && all(p >= vec2<f32>(0.0)) && all(p < i.rect.zw)) {
+        let dims = vec2<i32>(textureDimensions(atlas));
+        let q = clamp(p / i.rect.zw * vec2<f32>(dims) - 0.5, vec2<f32>(0.0), vec2<f32>(dims - 1));
+        let a = vec2<i32>(floor(q));
+        let b = min(a + 1, dims - 1);
+        let f = fract(q);
+        let soft = mix(mix(textureLoad(atlas, a, 0), textureLoad(atlas, vec2(b.x, a.y), 0), f.x),
+                       mix(textureLoad(atlas, vec2(a.x, b.y), 0), textureLoad(atlas, b, 0), f.x), f.y);
+        color = mix(color, soft, i.fill.r);
+    }
+    return color * i.fill.a * clip_alpha_stops(screen, i.clip, i.fade, g.flags.zw) * hole_alpha(screen, i.radii) * spatial_a;
+}
+
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
-    if (fragment_kind(i) == 8.0) {
-        // Filters consume unmasked source pixels. Decode the same packed clip as primitives
-        // only here, on the completed layer, including the radius in word 3.
-        let screen_win = i.pos.xy + projection.xy;
-        var screen = screen_win;
-        var spatial_a = 1.0;
-        if (i.spatial_id != 0u) {
-            let sp = eval_spatial(i.spatial_id, screen_win);
-            spatial_a = sp.z;
-            if (!(spatial_a > 0.0)) {
-                return vec4<f32>(0.0);
-            }
-            screen = screen_win - sp.xy;
-        }
-        var p = screen - i.rect.xy;
-        // Float intermediates accumulate One/One without saturation. Saturate each texel before
-        // bilinear filtering and before applying this scope's opacity so resampling and nesting
-        // preserve plus-lighter's bounded coverage.
-        let additive = i.params.x == 1.0;
-        var color: vec4<f32>;
-        if (i.border.y != 0.0) {
-            // Turned: sample the upright contents where this pixel turns back to, bilinearly,
-            // with nothing outside the layer.
-            let q = screen - i.border.zw;
-            let c = cos(i.border.y);
-            let s = sin(i.border.y);
-            p = i.border.zw + vec2<f32>(c * q.x + s * q.y, c * q.y - s * q.x) - i.rect.xy;
-            let local = p - vec2<f32>(0.5);
-            let base = floor(local);
-            let f = local - base;
-            let t0 = vec2<i32>(base);
-            color = mix(mix(layer_texel(t0, i.rect.zw, additive), layer_texel(t0 + vec2<i32>(1, 0), i.rect.zw, additive), f.x),
-                        mix(layer_texel(t0 + vec2<i32>(0, 1), i.rect.zw, additive), layer_texel(t0 + vec2<i32>(1, 1), i.rect.zw, additive), f.x), f.y);
-        } else if (any(p < vec2<f32>(0.0)) || any(p >= i.rect.zw)) {
-            discard;
-        } else if (i.uv.z > 0.0) {
-            let local = p * i.uv.zw / i.rect.zw - vec2<f32>(0.5);
-            let hi = max(vec2<i32>(i.uv.zw) - vec2<i32>(1), vec2<i32>(0));
-            let base = floor(local);
-            let f = local - base;
-            let t0 = clamp(vec2<i32>(base), vec2<i32>(0), hi);
-            let t1 = clamp(vec2<i32>(base) + vec2<i32>(1, 1), vec2<i32>(0), hi);
-            color = mix(mix(layer_load(t0, additive), layer_load(vec2<i32>(t1.x, t0.y), additive), f.x),
-                        mix(layer_load(vec2<i32>(t0.x, t1.y), additive), layer_load(t1, additive), f.x), f.y);
-        } else {
-            color = layer_load(vec2<i32>(floor(p)), additive);
-        }
-        return color * i.fill.a * clip_alpha_stops(screen, i.clip, i.fade, g.flags.zw) * hole_alpha(screen, i.radii) * spatial_a;
-    }
+    if (fragment_kind(i) == 8.0) { return composite_layer(i); }
     let kind = fragment_kind(i);
     if (kind > 11.5) { discard; }
     // Fragment position is the rasterizer's exact pixel centre; interpolated `i.p` drifts by

@@ -162,7 +162,7 @@ impl Dispatch<WlTouch, ()> for State {
     fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         use touch::Event as Touch;
         let event = match event {
-            wl_touch::Event::Down { serial, surface, id, x, y, .. } => {
+            wl_touch::Event::Down { serial, time, surface, id, x, y } => {
                 if let Some(output_id) = state.catcher.output_for_surface(&surface) {
                     let (x, y) = (pointer::clean_wire(x), pointer::clean_wire(y));
                     state.record_catcher_pointer(output_id, x, y);
@@ -176,9 +176,9 @@ impl Dispatch<WlTouch, ()> for State {
                 state.record_overlay_pointer(x, y);
                 state.input_serial.step(activation_machine::InputEvent::TouchDown { serial, ours: true });
                 state.dnd.record_touch_down(serial, true);
-                Touch::Down { id, x, y }
+                Touch::Down { id, x, y, time }
             }
-            wl_touch::Event::Motion { id, x, y, .. } => {
+            wl_touch::Event::Motion { time, id, x, y } => {
                 let (x, y) = (pointer::clean_wire(x), pointer::clean_wire(y));
                 if let Some(output_id) = state.catcher.touch_owner(id) {
                     state.record_catcher_pointer(output_id, x, y);
@@ -186,14 +186,14 @@ impl Dispatch<WlTouch, ()> for State {
                     return;
                 }
                 state.record_overlay_pointer(x, y);
-                Touch::Motion { id, x, y }
+                Touch::Motion { id, x, y, time }
             }
-            wl_touch::Event::Up { id, .. } => {
+            wl_touch::Event::Up { time, id, .. } => {
                 if let Some(output_id) = state.catcher.touch_owner(id) {
                     state.step_catcher_gesture_on(output_id, outside_machine::GestureEvent::TouchUp { id });
                     return;
                 }
-                Touch::Up { id }
+                Touch::Up { id, time }
             }
             wl_touch::Event::Cancel => {
                 state.step_all_catcher_gestures(outside_machine::GestureEvent::TouchCancel);
@@ -201,15 +201,7 @@ impl Dispatch<WlTouch, ()> for State {
             }
             _ => return,
         };
-        for effect in touch::step(&mut state.finger, event) {
-            state.input.push(match effect {
-                touch::Effect::Move(x, y) => Input::Move(x, y),
-                touch::Effect::Press => Input::Button(true),
-                touch::Effect::Release => Input::Button(false),
-                touch::Effect::Leave => Input::Leave,
-                touch::Effect::Cancel => Input::Cancel,
-            });
-        }
+        touch::step(&mut state.contacts, event, |sample| state.input.push(Input::Touch(sample)));
     }
 }
 impl Dispatch<WlKeyboard, ()> for State {

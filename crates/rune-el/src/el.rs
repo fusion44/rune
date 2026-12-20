@@ -579,6 +579,21 @@ macro_rules! live_binding_setters {
 }
 
 impl El {
+    /// Retain the subtree like [`Self::cache`] and crossfade its sharp raster to a six-point
+    /// frost. Progress is clamped to 0…1 and does not change the source cache key. Zero, Reduce
+    /// Transparency, and renderers without layer filtering draw sharp.
+    pub fn live_cache_frost(mut self, progress: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.bind_live(crate::live::Bound::new(progress, crate::live::Property::CacheFrost));
+        self.cache()
+    }
+
+    /// Like [`Self::live_cache_frost`], but also prepares the filter at zero progress when the
+    /// settled source and available cache budget allow it. The zero-progress draw stays sharp.
+    pub fn live_cache_frost_ahead(mut self, progress: impl Into<crate::live::Binding<f32>>) -> Self {
+        self.vis.cold_mut().frost_ahead = true;
+        self.live_cache_frost(progress)
+    }
+
     live_binding_setters! {
         /// Bind opacity directly to a latest-wins value, without rebuilding or laying out the view.
         live_opacity(f32 => Opacity, layer_iso_warm);

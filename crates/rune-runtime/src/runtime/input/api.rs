@@ -70,7 +70,7 @@ impl<S: 'static> Runtime<S> {
         core_mut pub fn set_window_pixels(&mut self, pixels: Option<(i32, i32)>);
         core_mut #[doc(hidden)] pub fn window_moved(&mut self, dx: f32, dy: f32);
         /// Cancel any active pointer capture, drag or hover: ends a held drag with a cancelled
-        /// [`Phase::Up`] ([`Drag::cancelled`]), clears
+        /// [`Phase::Up`] ([`Drag::cancelled`]), forgets active touch contacts, clears
         /// press, secondary, tint, touch-hold, drag-out and autoscroll state, and leaves hover.
         ///
         /// ```

@@ -109,7 +109,9 @@ fn plan_of(scene: &[Spec], held: &[Held]) -> Vec<Layer> {
         Layer {
             begin: begin[index], end: end[index], parent: spec.parent,
             edges: spec.edges, vis: spec.vis, clip: spec.clip, limit: NO_CLIP,
-            fade: [0, 0, 0, spec.fade], opacity: spec.opacity, blend: spec.blend, blend_mode: BlendMode::Normal, isolated: false, filter: crate::LayerFilter::Linear, mips: false, blur: spec.blur, blur_atlas: false,
+            fade: [0, 0, 0, spec.fade], opacity: spec.opacity, blend: spec.blend, blend_mode: BlendMode::Normal, isolated: false, filter: crate::LayerFilter::Linear, mips: false, blur: spec.blur,
+            frost: [0.0; 2], cache_ahead: false, frost_ahead: false,
+            blur_atlas: false,
             shader: None, mask: None, motion_blur: None, motion_blur_reach: [0.0; 2], scroll_fade_blur: None, drop_shadow: None, drop_shadow_reach: [0.0; 4], fade_stops: None, support: 0.0, cache: spec.cache, cached_hit: false, planned: planned[index], turn: spec.turn,
             free: spec.turn.is_some(), hw_bilinear: false, frame: spec.edges, hole: spec.hole,
             inline_cutout: cutout::InlineCutout::None,
@@ -191,7 +193,7 @@ impl OldHeld {
 
 impl From<&OldHeld> for Held {
     fn from(h: &OldHeld) -> Self {
-        Self { size: h.size, bytes: h.bytes(), cache: h.cache, last_used: h.last_used, content: h.content, mipped: false }
+        Self { size: h.size, bytes: h.bytes(), frost_bytes: 0, cache: h.cache, last_used: h.last_used, content: h.content, mipped: false }
     }
 }
 
@@ -845,7 +847,7 @@ fn cyclic_oscillation_reclaims_before_trim_and_cache_budget_guards_spares() {
             match m {
                 Move::Park(s) => if let Some(t) = slots[s].take() { spare.push(t); }
                 Move::Set { slot, from: Kept::Spare(at) } => slots[slot] = Some(spare.swap_remove(at)),
-                Move::Create { slot, size } => slots[slot] = Some(Sdr(Held { size, bytes: u64::from(size[0]) * u64::from(size[1]) * 4, cache: None, last_used: i as u64 + 1, content: [0.0; 2], mipped: false })),
+                Move::Create { slot, size } => slots[slot] = Some(Sdr(Held { size, bytes: u64::from(size[0]) * u64::from(size[1]) * 4, frost_bytes: 0, cache: None, last_used: i as u64 + 1, content: [0.0; 2], mipped: false })),
                 Move::Drop(Kept::Spare(at)) => { spare.swap_remove(at); }
                 Move::DropSlot(s) => slots[s] = None,
                 _ => {}
@@ -913,6 +915,7 @@ fn sdr_spare_cap_drops_oversized_and_bounds_pool_to_8_mib() {
         TestHeld(Held {
             size,
             bytes: u64::from(size[0]) * u64::from(size[1]) * bpp,
+            frost_bytes: 0,
             cache: None,
             last_used,
             content: [0.0; 2], mipped: false,
@@ -953,6 +956,43 @@ fn sdr_spare_cap_drops_oversized_and_bounds_pool_to_8_mib() {
         assert_eq!(kept_bytes, spare_bytes_for_bpp(bpp));
         assert!(spare.iter().all(|t| t.0.last_used >= 2), "oldest spare (last_used=1) must be evicted first");
     }
+}
+
+#[test]
+fn speculative_preparation_yields_to_visible_and_parked_caches() {
+    struct PoolHeld(Held);
+    impl Describe for PoolHeld {
+        fn held(&self) -> Held { self.0 }
+    }
+    let bounds = [0.0, 0.0, 32.0, 32.0];
+    let mut scene = plan_of(&[
+        Spec::cached(bounds, [0.0; 4], (1, 1)),
+        Spec::cached(bounds, bounds, (2, 1)),
+        Spec::cached(bounds, bounds, (3, 1)),
+    ], &[]);
+    scene[0].cache_ahead = true;
+    scene[1].frost = [0.0, 6.0];
+    scene[1].frost_ahead = true;
+    let parked = Held { cache: Some((4, 1)), content: [32.0; 2], ..Held::new([64; 2], 4) };
+    let retained = [PoolHeld(parked)];
+    let slots = [None, None, None];
+    let pools = Pools { slots: &slots, retained: &retained, spare: &[], bpp: 4 };
+    let base = parked.bytes;
+    let soft = 2 * 8 * 8 * 4;
+    let mut planner = Planner::default();
+    planner.decide(&scene, &pools, base * 2, true, 4096, 4096);
+    assert_eq!(planner.dispositions, [
+        Disposition::Skip,
+        Disposition::Inline,
+        Disposition::Render { rect: bounds, cache: Some((3, 1)) },
+    ]);
+    assert!(!planner.moves.contains(&Move::Drop(Kept::Retained(0))));
+
+    planner.decide(&scene, &pools, base * 4 + soft - 1, true, 4096, 4096);
+    assert_eq!(planner.dispositions[0], Disposition::Render { rect: bounds, cache: Some((1, 1)) });
+    assert_eq!(planner.dispositions[1], Disposition::Inline, "both reduced textures count toward admission");
+    planner.decide(&scene, &pools, base * 4 + soft, true, 4096, 4096);
+    assert_eq!(planner.dispositions[1], Disposition::Render { rect: bounds, cache: Some((2, 1)) });
 }
 
 #[test]

@@ -35,7 +35,7 @@ fn describe(input: &[Input]) -> Vec<String> {
             Input::ExtraButton(btn, down) => format!("extra({btn:?},{down})"),
             Input::Focus(focused) => format!("focus({focused})"),
             Input::Leave => "leave".into(),
-            Input::Cancel => "cancel".into(),
+            Input::Touch(sample) => format!("touch({},{},{})", sample.x, sample.y, sample.last),
             _ => "other".into(),
         })
         .collect()
@@ -313,12 +313,12 @@ fn touch_tap_does_not_overwrite_stationary_pointer_press_position() -> std::io::
     send_pointer_enter(&mut h.server_tx, h.pointer_id, 1, h.surface_id, 140, 60)?;
     assert_eq!(describe(&h.drain_input()), vec!["move(140,60)"]);
 
-    // Touch tap overwrites State::last_pointer_local with (20, 25) and emits Leave on up.
+    // Touch tap overwrites State::last_pointer_local with (20, 25) and delivers native touch samples.
     send_touch_down(&mut h.server_tx, h.touch_id, 2, 100, h.surface_id, 0, 20, 25)?;
     send_touch_up(&mut h.server_tx, h.touch_id, 3, 120, 0)?;
     assert_eq!(
         describe(&h.drain_input()),
-        vec!["move(20,25)", "button(true)", "button(false)", "leave"]
+        vec!["touch(20,25,false)", "touch(20,25,true)"]
     );
 
     // Stationary pointer button press must still re-emit wl_pointer's (140, 60), not touch's (20, 25).

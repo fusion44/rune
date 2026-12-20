@@ -445,6 +445,44 @@ impl Instance {
         instance
     }
 
+    /// Marks a standard layer with a frost mix and full-strength sigma in device pixels.
+    /// The RGB lanes are composite/admission metadata, not content of the layer raster.
+    #[doc(hidden)]
+    pub fn set_layer_frost(&mut self, mix: f32, sigma: f32, ahead: bool) {
+        if self.is_affine_layer() || self.is_perspective_layer() || self.layer_fade_stops().is_some() {
+            return;
+        }
+        self.fill[0] = if mix.is_nan() { 0.0 } else { mix.clamp(0.0, 1.0) };
+        self.fill[1] = layer_blur_sigma(sigma);
+        self.fill[2] = ((self.fill[2] as u8 & 1) | (u8::from(ahead) << 1)) as f32;
+    }
+
+    #[doc(hidden)]
+    pub fn set_layer_cache_ahead(&mut self) {
+        self.fill[2] = (self.fill[2] as u8 | 1) as f32;
+    }
+
+    #[doc(hidden)]
+    pub fn layer_frost(&self) -> [f32; 2] {
+        if self.is_affine_layer() || self.is_perspective_layer() || self.layer_fade_stops().is_some() {
+            return [0.0; 2];
+        }
+        let sigma = layer_blur_sigma(self.fill[1]);
+        let mix = if sigma == 0.0 || self.fill[0].is_nan() { 0.0 } else { self.fill[0].clamp(0.0, 1.0) };
+        [mix, sigma]
+    }
+
+    #[doc(hidden)]
+    pub fn layer_cache_ahead(&self) -> bool {
+        self.params[3] == 1.0 && self.fill[2] as u8 & 1 != 0
+    }
+
+    #[doc(hidden)]
+    pub fn layer_frost_ahead(&self) -> bool {
+        !self.is_affine_layer() && !self.is_perspective_layer()
+            && self.layer_fade_stops().is_none() && self.fill[2] as u8 & 2 != 0
+    }
+
     /// Turn this scope's composite `angle` radians clockwise about `pivot` (device pixels).
     /// The contents draw upright; the layer's clip applies after the turn. Layer records keep
     /// it in `border[1..4]` as `[angle, pivot.x, pivot.y]`.

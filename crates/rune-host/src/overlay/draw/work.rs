@@ -451,8 +451,15 @@ use crate::frame::host_step::{
         if !overlay.prewarm { overlay.core.fail_waiting_after_committed(overlay.app); }
         return crate::time::now();
     }
+    // Sample only after GPU submission and after deciding to present; this cannot request a draw.
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-    let want_present_feedback = !after_presented_ids.is_empty()
+    let observation = if !overlay.prewarm && overlay.core.presence.drawing() && matches!(&live.backing, Backing::Layer(_)) {
+        overlay.app.sample_layer_present()
+    } else {
+        None
+    };
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    let want_present_feedback = observation.is_some() || !after_presented_ids.is_empty()
         || (!overlay.prewarm && overlay.core.after_presented.has_pending_wayland_presentation());
     #[cfg(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))))]
     let want_present_feedback = !after_presented_ids.is_empty();
@@ -476,6 +483,9 @@ use crate::frame::host_step::{
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     if let Backing::Layer(layer) = &mut live.backing {
         layer.note_presented();
+        if let Some(observation) = observation {
+            overlay.core.observed_presents.record(after_presented_wait, observation);
+        }
     }
     #[cfg(target_os = "windows")]
     live.slot.presented_surface(Some(&live.surface));
@@ -592,6 +602,18 @@ use crate::frame::host_step::{
     overlay.core.quiet.presented_frame(!overlay.prewarm && overlay.core.idle && !overlay.app.has_compositor() && !async_pending, |slot| {
         crate::window::Presented::record_core(slot, rt, &live.config, false);
     });
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+    {
+        overlay.core.layer_motion = if overlay.core.quiet.presented().is_some()
+            && matches!(live.backing, Backing::Layer(_)) && live.presented_once && live.alpha.is_none()
+            && frame::LayerMotion::plain(rt)
+            && overlay.core.renderer.as_ref().is_some_and(|r| r.redraws_in_place(false).is_ok())
+        {
+            frame::LayerMotion::Resting
+        } else {
+            frame::LayerMotion::Unavailable
+        };
+    }
     if !overlay.prewarm { overlay.core.backoff.step(crate::window::BackoffEvent::Presented); }
     // The display link wakes this overlay, never ControlFlow::Poll. Without one (it can't
     // be made while the displays sleep, or didn't start), a timer paces its motion.

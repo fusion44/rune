@@ -48,6 +48,9 @@ use super::{
     PINNED_SLOT_RECT, PINNED_SLOT_SHADOW, pinned_classic_wgsl, pinned_wgsl,
     should_build_vulkan_pinned,
 };
+#[cfg(target_os = "linux")]
+#[path = "gles.rs"]
+pub(crate) mod gles;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(
@@ -298,6 +301,7 @@ impl Renderer {
         make: fn(
             &rune_gpu::Device,
             &rune_gpu::PipelineLayout,
+            &rune_gpu::BindGroupLayout,
             rune_gpu::TextureFormat,
             &AtomicBool,
         ) -> Option<Vec<Option<rune_gpu::RenderPipeline>>>,
@@ -315,14 +319,21 @@ impl Renderer {
             let cache_check = Arc::clone(&cache);
             let weak_cache = Arc::downgrade(&cache);
             let layout = &self.layout;
+            let bind_layout = &self.bind_layout;
             match coord.submit(
                 key,
                 || cache_check.get_pinned(format, precompiled, windfoil),
                 || {
-                    let (device_w, device_flush, layout_w) =
-                        (device.clone(), flush_cache.then(|| device.clone()), layout.clone());
+                    let (device_w, device_flush, layout_w, bind_layout_w) = (
+                        device.clone(),
+                        flush_cache.then(|| device.clone()),
+                        layout.clone(),
+                        bind_layout.clone(),
+                    );
                     PinnedWork {
-                        build: Box::new(move |cancel| make(&device_w, &layout_w, format, cancel)),
+                        build: Box::new(move |cancel| {
+                            make(&device_w, &layout_w, &bind_layout_w, format, cancel)
+                        }),
                         publish: Box::new(move |pinned| match weak_cache.upgrade() {
                             Some(c) if pinned.is_empty() => {
                                 if c.is_evicted() {
@@ -360,9 +371,12 @@ impl Renderer {
             if defer_bg {
                 return true;
             }
-            let (device, layout) = (device.clone(), self.layout.clone());
+            let (device, layout, bind_layout) =
+                (device.clone(), self.layout.clone(), self.bind_layout.clone());
             self.pinned_building.spawn(format, move |cancel, sent| {
-                let Some(pinned) = make(&device, &layout, format, &cancel) else { return; };
+                let Some(pinned) = make(&device, &layout, &bind_layout, format, &cancel) else {
+                    return;
+                };
                 if flush_cache {
                     if cancel.load(Ordering::Acquire) {
                         return;
@@ -406,6 +420,10 @@ impl Renderer {
             if self.start_pinned_with(device, key, defer_bg, false, make_pinned_windows) {
                 return;
             }
+        }
+        #[cfg(target_os = "linux")]
+        if self.start_gles_pinned(device, defer_bg) {
+            return;
         }
         #[cfg(any(target_os = "android", target_os = "linux"))]
         if matches!(self.uber, Uber::Windfoil { .. })
@@ -579,6 +597,7 @@ pub fn scatter_dxbc_slots<T>(built: Vec<Option<T>>) -> Vec<Option<T>> {
 fn make_pinned_windows(
     device: &rune_gpu::Device,
     layout: &rune_gpu::PipelineLayout,
+    _bind_layout: &rune_gpu::BindGroupLayout,
     format: rune_gpu::TextureFormat,
     cancel: &AtomicBool,
 ) -> Option<Vec<Option<rune_gpu::RenderPipeline>>> {
@@ -591,7 +610,7 @@ fn make_pinned_windows(
             rune_win32::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
         )
     };
-    make_pinned(device, layout, format, cancel)
+    make_pinned(device, layout, _bind_layout, format, cancel)
 }
 
 /// The pinned pipelines for `format` (`Renderer::start_pinned`'s thread): none taken (refused, or
@@ -603,6 +622,7 @@ fn make_pinned_windows(
 fn make_pinned(
     device: &rune_gpu::Device,
     layout: &rune_gpu::PipelineLayout,
+    _bind_layout: &rune_gpu::BindGroupLayout,
     format: rune_gpu::TextureFormat,
     cancel: &AtomicBool,
 ) -> Option<Vec<Option<rune_gpu::RenderPipeline>>> {
@@ -695,6 +715,7 @@ fn builds_vulkan_pinned(device: &rune_gpu::Device) -> bool {
 fn make_pinned_vulkan(
     device: &rune_gpu::Device,
     layout: &rune_gpu::PipelineLayout,
+    _bind_layout: &rune_gpu::BindGroupLayout,
     format: rune_gpu::TextureFormat,
     cancel: &AtomicBool,
 ) -> Option<Vec<Option<rune_gpu::RenderPipeline>>> {
@@ -738,6 +759,7 @@ fn make_pinned_vulkan(
 fn make_pinned_macos(
     device: &rune_gpu::Device,
     layout: &rune_gpu::PipelineLayout,
+    _bind_layout: &rune_gpu::BindGroupLayout,
     format: rune_gpu::TextureFormat,
     cancel: &AtomicBool,
 ) -> Option<Vec<Option<rune_gpu::RenderPipeline>>> {

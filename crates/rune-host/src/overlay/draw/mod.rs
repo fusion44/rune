@@ -117,8 +117,8 @@ impl OverlayCore {
                 self.native_pointer_leave(app);
                 return;
             }
-            Input::Cancel => {
-                self.dispatch_pointer(app, pointer_inject::InputSource::Native, crate::PointerInput::Cancel);
+            Input::Touch(sample) => {
+                self.native_surface_touch(app, sample);
                 return;
             }
             Input::Button(down) => {

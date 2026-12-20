@@ -171,7 +171,7 @@ impl Layers {
                 if cursor < c_begin {
                     record_slice(&instances[cursor..c_begin], &mut t.needed_images, &mut t.needed_glyphs, &mut pb.image_bits, &mut pb.glyph_bits);
                 }
-                let child_disp = self.planner.dispositions.get(child).copied().unwrap_or(Disposition::Skip);
+                let child_disp = c.destination(self.planner.dispositions.get(child).copied().unwrap_or(Disposition::Skip));
                 match child_disp {
                     Disposition::Inline => {
                         // Inline child draws straight into this target's pass.
@@ -402,7 +402,7 @@ pub fn rebind_target(
     // Rebuild `composite` against the current `atlas`/`outlines` so old texture views are
     // dropped immediately, and mark `composite_parent = Some((0, 0))` so parented composites rebind.
     let (composite, composite_mip0) = super::filter::composite_bind_groups(
-        device, layout, globals, spatial, outlines, atlas, &t.texture, image_sampler, mip_sampler, None,
+        device, layout, globals, spatial, outlines, t.composite_atlas(atlas), &t.texture, image_sampler, mip_sampler, None,
     );
     t.composite = composite;
     t.composite_mip0 = composite_mip0;

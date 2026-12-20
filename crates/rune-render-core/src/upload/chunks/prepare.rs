@@ -148,6 +148,11 @@ impl Renderer {
             (false, false)
         };
         let compact_mode = self.ensure_compact_glyphs_for_chunks(device, any_cand, any_lcd_cand);
+        #[cfg(target_os = "linux")]
+        let want_solid_rect = self.pinned.as_deref()
+            .and_then(|p| p.get(crate::variant::PINNED_SLOT_SOLID_RECT))
+            .and_then(Option::as_ref)
+            .is_some();
 
         let mut fallback_after_preamble = false;
         let heap_changed = {
@@ -420,11 +425,11 @@ impl Renderer {
                         }
                         let slot = slots.get_mut(&c.chunk_id).expect("chunk slot placed");
                         slot.last_used_frame = *frame;
-                        if !any_dirty
+                        let is_hit = !any_dirty
                             || (slot.epoch == *global_chunk_epoch
                                 && slot.revision == c.revision
-                                && slot.len == len)
-                        {
+                                && slot.len == len);
+                        if is_hit {
                             *chunk_hits = chunk_hits.saturating_add(1);
                         } else {
                             let d = demand[idx];
@@ -497,6 +502,19 @@ impl Renderer {
                                 );
                             }
                             *chunk_misses = chunk_misses.saturating_add(1);
+                        }
+                        #[cfg(target_os = "linux")]
+                        {
+                            if !want_solid_rect {
+                                slot.solid_rect_bits.clear();
+                            } else if !is_hit
+                                || slot.solid_rect_bits.len() != (len as usize).div_ceil(64)
+                            {
+                                crate::variant::pinned::gles::fill_solid_rect_bits(
+                                    c.instances,
+                                    &mut slot.solid_rect_bits,
+                                );
+                            }
                         }
                         let wide_len = slot.wide_len();
                         live_glyphs = live_glyphs.saturating_add(u64::from(slot.compact_glyph_len()));

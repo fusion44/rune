@@ -487,9 +487,10 @@ layer-effects = ["uber-shaders", "rune-cpu-boot?/layer-effects", "rune-gpu/effec
 # `examples/hello-400k`) so `Renderer` boots in `Uber::FlatCore` (`rect_fast` +
 # `glyph_compact_unfaded`) and lowers `Kind::Shadow` to an outset feathered `Kind::Rect`.
 uber-shaders = ["full-runtime", "rune-gpu/uber-shaders", "rune-render-core/uber-shaders", "rune-render-fx?/uber-shaders"]
-# Deprecated no-op compatibility aliases kept so existing manifests and CI commands continue to build
-# cleanly after retiring `wgpu`, `wgpu-hal`, and `naga`.
-gles = []
+# Linux Vulkan and GLES via wgpu, including GLES-only Wayland devices.
+gles = ["rune-gpu/gles", "rune-host?/gles", "rune-render-core?/gles", "rune-render-fx?/gles", "rune-media-surface?/gles"]
+# Composite a cached backdrop, scrim and foreground in a single GLES draw.
+retained-stack = ["gles", "layer-effects", "rune-render-core/retained-stack", "rune-render-fx/retained-stack"]
 metal-ray-query = []
 wgpu-metal-fallback = ["rune-host?/wgpu-metal-fallback"]
 # Accessibility tree builder, audit rules, semantic actions, and `rune-a11y` data model
@@ -509,7 +510,7 @@ test-support = ["full-runtime", "rune-el/test-support", "rune-runtime/test-suppo
 # Live GPU resource counters (`Device::get_internal_counters`) for upload tests and `upload_bench`.
 test-gpu-counters = ["rune-gpu/test-gpu-counters", "rune-render-core?/test-gpu-counters", "rune-render-fx?/test-gpu-counters"]
 # GPU-free noop backend for Linux surface-failure and device-loss tests.
-test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render-core?/test-gpu-noop", "rune-render-fx?/test-gpu-noop", "rune-host?/test-gpu-noop"]
+test-gpu-noop = ["rune-gpu/test-gpu-noop", "rune-render-core?/test-gpu-noop", "rune-render-fx?/test-gpu-noop", "rune-host?/test-gpu-noop", "rune-media-surface?/test-gpu-noop"]
 # The CoreText pixel comparison harness (`text::pixel_compare`) and its
 # `--example coretext_compare`: a development tool, off in every app build.
 text-compare = ["png", "json", "rune-host/text-compare"]

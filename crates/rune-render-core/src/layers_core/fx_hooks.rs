@@ -71,6 +71,17 @@ pub struct PendingEffectSlices<'a> {
 /// Type-erased offscreen-layer FX state owned behind [`super::LayersCore::fx`].
 #[doc(hidden)]
 pub trait LayersFxBackend: Any + FxSend {
+    /// Return false to fall back to the ordinary layer pass when no stack is prepared.
+    #[cfg(all(target_os = "linux", feature = "retained-stack"))]
+    fn draw_retained_stack(
+        &self,
+        _pass: &mut rune_gpu::RenderPass<'_>,
+        _pipeline: &rune_gpu::RenderPipeline,
+        _view: &rune_gpu::TextureView,
+    ) -> bool {
+        false
+    }
+
     fn as_any(&self) -> &dyn Any;
 
     fn as_any_mut(&mut self) -> &mut dyn Any;

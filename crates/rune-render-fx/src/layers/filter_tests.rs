@@ -42,6 +42,9 @@ fn test_layer(w: f32, h: f32, filter: LayerFilter, mips: bool, cache: Option<(u6
         filter,
         mips,
         blur: 0.0,
+        frost: [0.0; 2],
+        cache_ahead: false,
+        frost_ahead: false,
         blur_atlas: false,
         shader: None,
         mask: None,
@@ -121,6 +124,7 @@ fn planner_separates_mipped_and_unmipped_spares_and_retained_caches() {
     let plain_spare = [TestHeld(Held {
         size: [64, 64],
         bytes: 64 * 64 * 4,
+        frost_bytes: 0,
         cache: None,
         last_used: 1,
         content: [0.0; 2],
@@ -149,6 +153,7 @@ fn planner_separates_mipped_and_unmipped_spares_and_retained_caches() {
     let mipped_spare = [TestHeld(Held {
         size: [64, 64],
         bytes: mipped_bytes,
+        frost_bytes: 0,
         cache: None,
         last_used: 1,
         content: [0.0; 2],
@@ -172,6 +177,7 @@ fn planner_separates_mipped_and_unmipped_spares_and_retained_caches() {
     let retained_plain = [TestHeld(Held {
         size: [64, 64],
         bytes: 64 * 64 * 4,
+        frost_bytes: 0,
         cache: Some((7, 99)),
         last_used: 1,
         content: [64.0, 64.0],

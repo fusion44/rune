@@ -19,6 +19,7 @@ pub enum SurfaceDamagePlan {
 fn layer_is_plain_in_place(inst: &Instance) -> bool {
     inst.params[2].is_finite()
         && inst.params[2] <= 0.0
+        && inst.layer_frost()[0] == 0.0
         && inst.border[1].is_finite()
         && inst.border[1] == 0.0
         && inst.params[3] == 0.0

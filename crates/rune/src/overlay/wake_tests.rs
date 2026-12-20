@@ -43,6 +43,67 @@ fn overlay_pixels_wake_only_while_shown_and_catch_up_on_show() {
 }
 
 #[test]
+fn shown_update_if_publishing_live_text_admits_the_current_frame() {
+    fn init() -> crate::LiveText { crate::LiveText::new("before") }
+    fn view(text: &crate::LiveText, _: &mut Cx<crate::LiveText>) -> El {
+        crate::text("before").live_text(text)
+    }
+    let app = AppSpec::new("live update", (80.0, 40.0), init, view);
+    let (mut overlay, handle) = Overlay::new(OverlaySpec::new("live update", app.size, view), init(), &app);
+    overlay.presence = Presence::Shown { occluded: false };
+    overlay.rt.set_live_waker(Arc::new(|| {}));
+    overlay.resume_live();
+    overlay.rt.frame(0.0);
+    overlay.dirty = false;
+    handle.update_if(|text, _| { text.set("after"); false });
+    let updates = overlay.shared.updates.lock().unwrap().take();
+    overlay.apply_wake(false, updates);
+    assert!(overlay.dirty, "the publishing turn doesn't depend on a second app wake");
+    overlay.rt.frame(0.0);
+    assert_eq!(overlay.rt.elements()[0].text.as_deref(), Some("after"));
+}
+
+#[test]
+fn layer_callback_services_next_frame_poll_but_leaves_future_timer_and_idle_alone() {
+    fn view(_: &u32, _: &mut Cx<u32>) -> El { crate::el() }
+    fn poll(count: &mut u32, _: f64, tx: &mut Tx) -> bool {
+        *count += 1;
+        if *count == 1 { tx.wake_after(Duration::ZERO); }
+        if *count == 2 { tx.wake_after(Duration::from_secs(1)); }
+        false
+    }
+    let app = AppSpec::new("layer poll", (20.0, 20.0), || 0, view);
+    let spec = OverlaySpec::new("layer poll", app.size, view).poll(poll);
+    let (mut overlay, _) = Overlay::new(spec, 0, &app);
+    let start = crate::time::now();
+    overlay.presence = Presence::Shown { occluded: false };
+    overlay.rt.wall_start = Some(start);
+    overlay.rt.frame.set_test_clock(crate::ManualClock::new(120.0));
+    overlay.rt.frame(0.0);
+    overlay.dirty = false;
+    overlay.layer_frame_pending = true;
+    assert_eq!(overlay.wake_deadline(), Some(start + crate::window::TIMER_FRAME));
+    // The matching callback arrives before the wall timer would service this poll.
+    overlay.layer_frame_pending = false;
+    overlay.rt.frame.test_clock_mut().unwrap().seek(0.008);
+    overlay.core.layer_poll_ready(overlay.rt.core());
+    assert!(overlay.dirty);
+    assert_eq!(overlay.rt.state, 1, "the upcoming frame owns the poll");
+    overlay.rt.frame(0.008);
+    overlay.dirty = false;
+    overlay.core.layer_poll_ready(overlay.rt.core());
+    assert!(!overlay.dirty, "do not turn a future wall timer into frame demand");
+    overlay.rt.frame.test_clock_mut().unwrap().seek(1.009);
+    overlay.layer_frame_pending = true;
+    overlay.wake_due(start + Duration::from_millis(1009));
+    assert_eq!(overlay.rt.state, 3, "the wall timer fires even if the compositor stalls");
+    overlay.layer_frame_pending = false;
+    overlay.dirty = false;
+    overlay.core.layer_poll_ready(overlay.rt.core());
+    assert!(!overlay.dirty, "a stationary surface needs no new frame");
+}
+
+#[test]
 fn hidden_overlay_update_wakes_once_without_a_surface() {
     fn view(_: &Vec<f64>, _: &mut Cx<Vec<f64>>) -> El { crate::el() }
     let app = AppSpec { families: ("sans-serif", "monospace"), ..AppSpec::new("timer test", (20.0, 20.0), Vec::<f64>::new, view) };

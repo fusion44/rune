@@ -16,7 +16,20 @@ impl DeviceId {
     /// Extracts a unique identity for `device` without retaining any handle to it.
     #[inline]
     pub fn of(device: &rune_gpu::Device) -> Option<Self> {
-        #[cfg(not(all(target_arch = "wasm32", feature = "webgl")))]
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        #[allow(unsafe_code)]
+        {
+            // wgpu's DeviceId is local to an instance. Identify the live HAL
+            // allocation instead so independent displays cannot share pipelines.
+            // SAFETY: the HAL handles are borrowed only to take their addresses.
+            if let Some(hal) = unsafe { device.as_hal::<rune_gpu::hal::api::Gles>() } {
+                return Some(Self(std::ptr::from_ref(&*hal).addr() as u64));
+            }
+            // SAFETY: as above; the handle never escapes this borrow.
+            unsafe { device.as_hal::<rune_gpu::hal::api::Vulkan>() }
+                .map(|hal| Self(std::ptr::from_ref(&*hal).addr() as u64))
+        }
+        #[cfg(not(any(all(target_arch = "wasm32", feature = "webgl"), all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))))]
         {
             Some(Self(device.key().as_u64()))
         }

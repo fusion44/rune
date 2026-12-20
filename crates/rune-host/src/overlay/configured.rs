@@ -31,6 +31,7 @@ impl<T: 'static> OverlaySpec<T> {
         Self {
             name, size, edge: ScreenEdge::Top, margin: 0.0, align: Align::Center, inset: 0.0, interactive: false, view,
             options: OverlayOptions::default(), on_key: None, on_created: None, on_availability: None, poll: None, compositor: None,
+            layer_observer: None,
             setup: None, runtime: crate::app::RuntimeConfig::default(), font_smoothing: None, wheel_glide: None,
             wheel_curve: None, wheel_line: None, trackpad_momentum: None, in_window_popup_menus: None, macos_level: None,
             macos_color_space: crate::MacColorSpace::Srgb, window_backdrop: crate::WindowBackdrop::None,
@@ -38,6 +39,7 @@ impl<T: 'static> OverlaySpec<T> {
             keyboard_dispatch: crate::KeyboardDispatch::Batched, pointer_dispatch: crate::PointerDispatch::Batched,
             on_materials: None, animate_reveal: false, suspend_during_file_dialog: false, release_after: None, rest_after: crate::window::rest::REST_AFTER,
             renderer: crate::RendererKind::Gpu, pointer_edge: PointerEdgePolicy::default(), sizing: crate::ContentSizing::Fixed, min_size: None, max_size: None,
+            cache_budget: None,
             outside_namespace: None, outside_all_outputs: false, outside_layer: None,
             outside_hole_frame: crate::OutsideHoleFrame::Catcher, on_outside_press: None, on_displays: None, on_active_space: None, on_frame_encoded: None, on_frame_drawn: None,
             wayland_layer: crate::overlay::wayland_layer::WaylandLayerConfig::default(),
@@ -45,6 +47,22 @@ impl<T: 'static> OverlaySpec<T> {
             prewarm_shaders: None,
             scenes: &[],
         }
+    }
+
+    /// Passively sample real GPU submissions on a visible Wayland layer. `tag` sees the
+    /// rendered state; return a token to observe the commit, or `None` for no feedback.
+    /// Neither callback should block the UI thread. No calls on other hosts. Observation does
+    /// not request frames, invalidate the view or bypass identical-frame skipping.
+    ///
+    /// `resolved` receives the original token and raw commit outcome. `Some(Discarded)`
+    /// includes compositor supersession; unlike `after_presented`, it never re-arms on a
+    /// later commit. `Some(Presented(None))` confirms presentation without a scanout timestamp,
+    /// including the `wl_surface.frame` fallback. `None` denotes unavailable feedback.
+    pub fn observe_layer_presents(
+        mut self, tag: fn(&T) -> Option<u64>, resolved: fn(u64, Option<crate::PresentedOutcome>),
+    ) -> Self {
+        self.layer_observer = Some((tag, resolved));
+        self
     }
 
     overlay_setters! { @set
@@ -299,6 +317,9 @@ impl<T: 'static> OverlaySpec<T> {
     }
 
     overlay_setters! { @opt
+        /// Sets this overlay's GPU layer cache budget in bytes. When unset, Rune chooses the
+        /// budget for the surface format. Retained layers share the budget within the overlay.
+        cache_budget(bytes: u64) => cache_budget;
         on_focus(f: fn(&mut T, bool, &mut crate::Tx)) => runtime.on_focus;
         /// Runs when the system wall clock, time zone, or sleep/wake boundary changes, like
         /// [`App::on_clock_change`](crate::App::on_clock_change).

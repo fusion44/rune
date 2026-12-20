@@ -92,6 +92,11 @@ use super::*;
         host.note_frame_texture_released();
         return crate::time::now();
     };
+    // Wgpu's `Queue::submit` returns an index even when validation fails; failures reach the
+    // device error callback synchronously (and device loss the lost callback), bumping the
+    // host's uncaptured error generation.
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    let submit_error_gen = gpu.callbacks.error_gen();
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     let frame_submission = {
         let _submit = StageGuard::enter(FrameStage::Submit);
@@ -99,8 +104,18 @@ use super::*;
         gpu.transition_for_dx12_present(encoder.encoder_mut(), &frame.texture);
         renderer.core.submit_tracked(&gpu.queue, encoder)
     };
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    let submission_failed = {
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        let failed = gpu.is_lost() || gpu.callbacks.error_gen() != submit_error_gen;
+        #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop"), not(feature = "gles")))]
+        let failed = frame_submission == rune_gpu::SubmissionIndex::new(0);
+        #[cfg(not(all(target_os = "linux", not(feature = "test-gpu-noop"))))]
+        let failed = false;
+        failed
+    };
     #[cfg(all(target_os = "linux", not(feature = "test-gpu-noop")))]
-    if frame_submission == rune_gpu::SubmissionIndex::new(0) { renderer.core.release_damage_copy(); }
+    if submission_failed { renderer.core.release_damage_copy(); }
     renderer.sync_confirmed_tiled_residency(&mut host.app.rt_mut().text.atlas);
     // Drop the view before checking/presenting; never call `pre_present_notify()` (which arms an
     // unfulfillable Wayland frame callback) or `queue.present()` on a lost/latched device under
@@ -232,7 +247,7 @@ use super::*;
         }
     }
     #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
-    if host.wayland && !(cfg!(all(target_os = "linux", not(feature = "test-gpu-noop"))) && frame_submission == rune_gpu::SubmissionIndex::new(0))
+    if host.wayland && !submission_failed
         && let (Some(rects), Some(surface)) = (&present_rect, l.surface.as_ref())
     {
         damage::vulkan_present::set_present_rects(surface, rects);
@@ -359,6 +374,8 @@ use super::*;
             && !l.native.dxgi_present.can_record_pending_present(),
     }
     .eligible();
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    let present_error_gen = gpu.callbacks.error_gen();
     #[cfg(all(target_os = "windows", feature = "windows-system-material"))]
     let (materials_ok, offloaded_present) = {
         let rt = host.app.rt();
@@ -387,7 +404,17 @@ use super::*;
     );
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     gpu.queue.present(frame);
-    if l.surface.as_ref().is_some_and(rune_gpu::Surface::take_present_uncommitted) { l.window.cancel_present_notify(); l.window.request_redraw(); renderer.core.disarm_damage(); }
+    let uncommitted = {
+        #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+        {
+            l.surface.is_some() && (gpu.is_lost() || gpu.callbacks.error_gen() != present_error_gen)
+        }
+        #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+        {
+            l.surface.as_ref().is_some_and(rune_gpu::Surface::take_present_uncommitted)
+        }
+    };
+    if uncommitted { l.window.cancel_present_notify(); l.window.request_redraw(); renderer.core.disarm_damage(); }
     present_stage.end(); drop(present_wd);
     // `frame` has been consumed by `queue.present`: mark released before any post-present polls.
     host.note_frame_texture_released();

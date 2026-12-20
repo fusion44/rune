@@ -135,6 +135,9 @@ impl PaintBuildCoreExt for RuntimeCore {
                 self.apply_sticky_reveal_cold(pr, span, &mut pinh);
             }
             self.apply_row_pose(i, &mut pinh, &mut pcold_buf, s);
+            if let Some(parent) = node_parent.filter(|&j| self.tree.node(j).scroll_edges.stretch()) {
+                self.apply_scroll_stretch(parent, i, p.rect, &mut pinh, &mut pcold_buf, s);
+            }
             if self.tree.node(i).above.is_some()
                 && !self.apply_anchored_overlay_cold(i, node_id, parent_cold, &p, &mut pinh, &mut pcold_buf)
             {

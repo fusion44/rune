@@ -173,7 +173,12 @@ use discovery::{
 /// (`wgpu_hal::vulkan::Instance::with_direct_drivers`), using the same `without_patch` trait
 /// fallback idiom as Windows `gpu::pick::dxgi` so unpatched downstream workspaces still compile
 /// and fall back directly to today's unlimited instance path.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[allow(unsafe_code)]
+#[path = "vulkan_icd/wgpu.rs"]
+mod direct_vulkan;
+
+#[cfg(all(target_os = "linux", not(feature = "gles")))]
 mod direct_vulkan {
     use std::path::PathBuf;
 

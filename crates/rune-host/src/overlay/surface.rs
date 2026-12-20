@@ -285,7 +285,7 @@ impl OverlayCore {
 ) {
     rt.set_renderer_kind(crate::RendererKind::Gpu);
     rt.set_render_tier(Some(crate::render::render_tier_for_adapter(info)));
-    rt.set_gpu_adapter_info(Some(std::sync::Arc::new(info.clone())));
+    rt.set_gpu_adapter_info(Some(std::sync::Arc::new(crate::render::core_adapter_info(info.clone()))));
 }
 
 /// Records an overlay's settled Windows CPU layered `RendererKind` and `RenderTier`.

@@ -7,6 +7,7 @@ mod view;
 use view::ViewOrigin;
 pub use view::{Describe, Pools, Source, View};
 
+use crate::layer_blur;
 use super::*;
 
 #[cfg(test)]
@@ -39,6 +40,10 @@ pub struct Layer {
     /// Opt-in mip-chain generation (`El::layer_mips`, default `false`).
     pub mips: bool,
     pub blur: f32,
+    /// Composite progress and the full-strength filter sigma in source pixels.
+    pub frost: [f32; 2],
+    pub cache_ahead: bool,
+    pub frost_ahead: bool,
     /// True when `plan_blur_atlas` packed this layer into the frame's shared blur atlas.
     pub blur_atlas: bool,
     pub shader: Option<usize>,
@@ -74,6 +79,42 @@ pub struct Layer {
 }
 
 impl Layer {
+    pub fn visible(&self) -> bool {
+        self.vis[2] > self.vis[0] && self.vis[3] > self.vis[1]
+    }
+
+    pub fn needs_frost(&self) -> bool {
+        self.frost[0] > 0.0 || (self.frost_ahead && self.frost[1] > 0.0)
+    }
+
+    /// The zero-mix frame draws the original primitives, not the parked raster.
+    pub fn shows_source(&self) -> bool {
+        self.frost_ahead && self.frost[0] == 0.0
+    }
+
+    /// What this scope draws into its destination, independently of any source preparation.
+    pub(crate) fn destination(&self, disposition: Disposition) -> Disposition {
+        if self.cache.is_some() && !self.visible() { Disposition::Skip }
+        else if self.shows_source() && matches!(disposition, Disposition::Render { .. } | Disposition::Cached { .. }) { Disposition::Inline }
+        else { disposition }
+    }
+
+    pub fn speculative(&self) -> bool {
+        self.cache.is_some() && self.planned == Planned::Inline
+            && ((self.cache_ahead && !self.visible()) || self.shows_source())
+    }
+
+    pub fn cache_hit_bytes(&self, held: Held, bpp: u64) -> u64 {
+        let frost = if self.needs_frost() {
+            layer_blur::Frost::storage(held.content.map(|n| n as u32), bpp)
+        } else if self.frost[1] > 0.0 {
+            held.frost_bytes
+        } else {
+            0
+        };
+        held.bytes - held.frost_bytes + frost
+    }
+
     /// True when this layer composites through `FilteredAffinePipelines` instead of the default
     /// uber or unfiltered affine pipeline.
     #[inline]
@@ -147,6 +188,7 @@ impl Disposition {
 pub struct Held {
     pub size: [u32; 2],
     pub bytes: u64,
+    pub frost_bytes: u64,
     pub cache: Option<(u64, u64)>,
     pub last_used: u64,
     pub content: [f32; 2],
@@ -159,6 +201,7 @@ impl Held {
         Self {
             size,
             bytes: u64::from(size[0]).saturating_mul(u64::from(size[1])).saturating_mul(bpp),
+            frost_bytes: 0,
             cache: None,
             last_used: 0,
             content: [0.0; 2],
@@ -172,6 +215,7 @@ impl Held {
         Self {
             size,
             bytes: crate::mip_chain_bytes(size[0], size[1], levels, 1, bpp),
+            frost_bytes: 0,
             cache: None,
             last_used: 0,
             content: [0.0; 2],

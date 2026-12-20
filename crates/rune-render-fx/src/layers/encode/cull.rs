@@ -181,6 +181,11 @@ fn has_dirty_offscreen_work(
 
 /// Returns `true` when `fx` has any offscreen target, tile, strip, or blur-atlas page to encode.
 pub(super) fn layers_have_dirty_offscreen_work(fx: &Layers) -> bool {
+    if fx.plan.iter().enumerate().any(|(index, layer)| {
+        fx.targets.get(index).and_then(Option::as_ref).is_some_and(|t| t.frost_pending(layer))
+    }) {
+        return true;
+    }
     let blur_atlas_dirty = fx.blur_atlas.active_pages().iter().any(|page| {
         blur_atlas_page_needs_encode(
             !page.tiles.is_empty(),

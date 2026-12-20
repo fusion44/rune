@@ -239,7 +239,7 @@ impl HeadlessGpu {
         let info = self.gpu.adapter.get_info();
         rt.set_renderer_kind(crate::RendererKind::Gpu);
         rt.set_render_tier(Some(crate::render::render_tier_for_adapter(&info)));
-        rt.set_gpu_adapter_info(Some(Arc::new(info)));
+        rt.set_gpu_adapter_info(Some(Arc::new(rune_host::render::core_adapter_info(info))));
     }
 }
 

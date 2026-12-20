@@ -39,6 +39,44 @@ mod hdr_tests;
 mod importer_tests;
 #[cfg(target_os = "linux")]
 pub mod linux;
+/// Vulkan handle/type surface for native-surface interop.
+///
+/// Stock builds use Rune's first-party `rune_gpu::vk` FFI. Linux builds with the opt-in `gles`
+/// feature use wgpu 30's `wgpu-hal` Vulkan handles, whose raw types are `ash` types.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) mod vk_abi {
+    #[cfg(not(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop"))))]
+    pub(crate) use rune_gpu::vk::*;
+
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    pub(crate) use rune_gpu::ash::vk::*;
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    pub(crate) use rune_gpu::ash::{Device, Instance};
+
+    /// Prepends `next` onto `head`'s `p_next` chain (the same prefix layout `VkBaseOutStructure`
+    /// uses), matching `rune_gpu::vk::push_next` for `ash` structs.
+    ///
+    /// # Safety
+    /// `head` and `next` must both be live `#[repr(C)]` Vulkan structs beginning with
+    /// `(s_type, p_next)`, and `next` must remain pinned and live for any call reading `head`.
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn push_next<H, N>(head: &mut H, next: &mut N) {
+        #[repr(C)]
+        struct Base {
+            _s_type: i32,
+            p_next: *mut core::ffi::c_void,
+        }
+        let head = core::ptr::from_mut(head).cast::<Base>();
+        let next = core::ptr::from_mut(next).cast::<Base>();
+        // SAFETY: both structs begin with the Vulkan `(s_type, p_next)` prefix; `next` is a live
+        // borrow pinned in place for the duration of the caller's Vulkan query.
+        unsafe {
+            (*next).p_next = (*head).p_next;
+            (*head).p_next = next.cast();
+        }
+    }
+}
 #[doc(hidden)]
 pub mod lock;
 #[cfg(any(target_os = "macos", target_os = "ios"))]

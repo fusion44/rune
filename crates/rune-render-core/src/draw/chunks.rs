@@ -499,6 +499,13 @@ impl Renderer {
             true,
             format == self.format,
         );
+        #[cfg(target_os = "linux")]
+        let solid_rect = self.pinned.as_deref()
+            .filter(|_| pinned_enabled && !is_lcd_pass)
+            .and_then(|p| p.get(variant::PINNED_SLOT_SOLID_RECT))
+            .and_then(Option::as_ref);
+        #[cfg(not(target_os = "linux"))]
+        let solid_rect: Option<&rune_gpu::RenderPipeline> = None;
         let opaque_safe = unscaled_viewport
             && origin[0].is_finite()
             && origin[1].is_finite()
@@ -605,10 +612,15 @@ impl Renderer {
                 }
                 let slot_compact = slot.compact.as_deref();
                 let compact_runs = slot_compact.map_or(&[][..], |c| c.runs.as_slice());
+                #[cfg(target_os = "linux")]
+                let solid_rect_bits = solid_rect.map(|_| slot.solid_rect_bits.as_slice());
+                #[cfg(not(target_os = "linux"))]
+                let solid_rect_bits: Option<&[u64]> = None;
                 for_each_chunk_draw_op(
                     &slot.kinds,
                     span,
                     compact_runs,
+                    solid_rect_bits,
                     pinned_ready,
                     is_lcd_pass,
                     force_split,
@@ -641,6 +653,33 @@ impl Renderer {
                                 &slot.kinds,
                                 &full_run,
                             );
+                            if set_pipeline_preserving_style_block(
+                                state,
+                                renderer_id,
+                                std::ptr::from_ref(pipeline).addr(),
+                            ) {
+                                raw_pass.set_pipeline(pipeline);
+                            }
+                            local_draws = local_draws.saturating_add(1);
+                            raw_pass.draw(
+                                0..4,
+                                (ac.offset + wide_range.start)..(ac.offset + wide_range.end),
+                            );
+                        }
+                        ChunkDrawOp::SolidRect { wide_range, .. } => {
+                            let (Some(cb), Some(addr)) = (chunk_buf, wide_buf_addr) else {
+                                return;
+                            };
+                            if state.set_vertex(renderer_id, addr) {
+                                raw_pass.set_vertex_buffer(0, cb.slice(..));
+                            }
+                            let Some(pipeline) = solid_rect else {
+                                debug_assert!(
+                                    false,
+                                    "SolidRect chunk op emitted without solid-rect pipeline",
+                                );
+                                return;
+                            };
                             if set_pipeline_preserving_style_block(
                                 state,
                                 renderer_id,

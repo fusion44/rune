@@ -71,6 +71,8 @@ fn round_layer(
     #[doc(hidden)] pub own_layer_mips: bool,
     #[doc(hidden)] pub ds_absorbs_opacity: bool,
     #[doc(hidden)] pub open_cache: bool,
+    #[doc(hidden)] pub frost: Option<f32>,
+    #[doc(hidden)] pub cache_ahead: bool,
 }
 
 impl PaintBuildLayersColdCoreExt for RuntimeCore {
@@ -136,6 +138,8 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
         vp: [f32; 4],
         clip: [f32; 4],
         active_cache_is_none: bool,
+        frost: Option<f32>,
+        cache_ahead: bool,
         skip_paint: &mut bool,
     ) -> bool {
         let node_id = self.tree.node(i).id;
@@ -223,13 +227,14 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
                         && sb[1] <= oc[3].min(vp[3]) + m
                 },
             };
-            if !cache_vis {
+            if !cache_vis && !cache_ahead {
                 *skip_paint = true;
             } else {
                 let est_w = (est_bounds[2] - est_bounds[0]).ceil();
                 let est_h = (est_bounds[3] - est_bounds[1]).ceil();
                 let fits_mono = est_w <= crate::render::MAX_CACHE_DIM as f32 && est_h <= crate::render::MAX_CACHE_DIM as f32;
                 let fits_tiled = !fits_mono
+                    && frost.is_none()
                     && !self.host.renderer_kind.is_cpu()
                     && node_turn.is_none()
                     && p_blur == 0.0
@@ -594,6 +599,11 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
             && !n.vis.cold.get().is_some_and(|c| c.clip_in_scroll)
             && a.own_round.is_some_and(|(mr, _)| mr == a.r)
             && *rounded == a.own_round;
+        if a.open_cache && a.cache_ahead { marker.set_layer_cache_ahead(); }
+        if let Some(amount) = a.frost {
+            let sigma = if self.host.system_reduced_transparency { 0.0 } else { 6.0 * a.sc * a.s };
+            marker.set_layer_frost(amount, sigma, a.open_cache && n.vis.frost_ahead && !a.additive_parent);
+        }
         marker.fade = crate::render::pack_fade(*fade, *fade_origin, *clip);
         if !keep_border_round_inside {
             round_layer(&mut marker, *clip, *rounded, layer_round);
@@ -632,6 +642,7 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
             );
         }
         let marker_rect = marker.rect;
+        let show_source = marker.layer_frost_ahead() && marker.layer_frost()[0] == 0.0;
         self.instances.push(marker);
         self.maybe_open_cycle_layer(paint_keep::cycle::CycleLayerOpen {
             node: a.i,
@@ -655,6 +666,7 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
                 || a.additive_parent
                 || a.shader_isolate
                 || a.blend_mode_isolate
+                || a.frost.is_some_and(|v| v > 0.0)
                 || !a.own_layer_filter.is_linear()
                 || a.own_layer_mips
                 || a.is_flight
@@ -711,7 +723,7 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
                     .get(idx)
                     .is_some_and(|inst| inst.params[3] == crate::render::LAYER_SCROLL_FADE_BLUR_PARAM)
             });
-            let allow_tiled = !self.host.renderer_kind.is_cpu() && !in_scroll_fade_blur && a.own_layer_filter.is_linear() && !a.own_layer_mips;
+            let allow_tiled = a.frost.is_none() && !self.host.renderer_kind.is_cpu() && !in_scroll_fade_blur && a.own_layer_filter.is_linear() && !a.own_layer_mips;
             let (scale, pass, frame) = if let Some(entry) = self.paint.node_caches.get().and_then(|m| m.get(&node_id)) {
                 let est_edges = [
                     (a.r[0] + entry.rel_bounds[0]).floor(),
@@ -739,7 +751,7 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
                     self.settled,
                     a.now,
                     self.commit.commit_gen(),
-                    is_resident,
+                    is_resident && !show_source,
                     a.scale_motion,
                     allow_scale_elide,
                     paint_hash,
@@ -785,7 +797,7 @@ impl PaintBuildLayersColdCoreExt for RuntimeCore {
 #[allow(dead_code, clippy::too_many_arguments, clippy::type_complexity)]
 #[doc(hidden)] pub trait PaintBuildLayersColdCoreExt {
     fn prepare_dissolve_cold(&mut self);
-    fn check_node_cache_cold(&mut self, i: usize, s: f32, now: f64, p_blur: f32, pinh_clips: ([f32; 4], [f32; 4]), r: [f32; 4], w: f32, h: f32, sc: f32, scale_target: Option<f32>, m: f32, effective_opacity: f32, dissolve: bool, is_flight: bool, has_own_shader: bool, has_screen_units: bool, own_turn_is_none: bool, node_turn: Option<&Turn>, vp: [f32; 4], clip: [f32; 4], active_cache_is_none: bool, skip_paint: &mut bool) -> bool;
+    fn check_node_cache_cold(&mut self, i: usize, s: f32, now: f64, p_blur: f32, pinh_clips: ([f32; 4], [f32; 4]), r: [f32; 4], w: f32, h: f32, sc: f32, scale_target: Option<f32>, m: f32, effective_opacity: f32, dissolve: bool, is_flight: bool, has_own_shader: bool, has_screen_units: bool, own_turn_is_none: bool, node_turn: Option<&Turn>, vp: [f32; 4], clip: [f32; 4], active_cache_is_none: bool, frost: Option<f32>, cache_ahead: bool, skip_paint: &mut bool) -> bool;
     fn open_rounded_clip_layers_cold(&mut self, i: usize, bounds: [f32; 4], open_cache: bool, skip_paint: bool, paint_visible_alpha: bool, clip: &mut [f32; 4], fade: &mut [f32; 4], fade_origin: &mut [f32; 4], rounded: &mut Option<([f32; 4], [f32; 4])>, own_round: &mut Option<([f32; 4], [f32; 4])>, layers: &mut Vec<(usize, usize, usize)>);
     fn open_cutout_layers_cold(&mut self, i: usize, r: [f32; 4], w: f32, h: f32, k: f32, clip: &mut [f32; 4], fade: &mut [f32; 4], fade_origin: &mut [f32; 4], rounded: &mut Option<([f32; 4], [f32; 4])>, layer_round: &mut Option<([f32; 4], [f32; 4])>, layers: &mut Vec<(usize, usize, usize)>);
     fn open_linear_mask_layer_cold(&mut self, i: usize, bounds: [f32; 4], clip: &mut [f32; 4], fade: &mut [f32; 4], fade_origin: &mut [f32; 4], rounded: &mut Option<([f32; 4], [f32; 4])>, layer_round: &mut Option<([f32; 4], [f32; 4])>, layers: &mut Vec<(usize, usize, usize)>);

@@ -282,6 +282,12 @@ impl El {
         /// spring, transition, or effect slot inside the subtree is active, it draws live and
         /// re-caches once settled.
         [el(e)] cache() => { rune_core::render_used::mark_layer_isolation(); e.vis_flags.set(VisualFlags::CACHE, true); };
+        /// Like [`Self::cache`], but also prepares the settled subtree outside the viewport.
+        /// This changes neither placement nor input policy, and is subject to the cache budget.
+        [el(e)] cache_ahead() => {
+            rune_core::render_used::mark_layer_isolation(); e.vis_flags.set(VisualFlags::CACHE, true);
+            e.vis.cold_mut().cache_ahead = true;
+        };
         /// Cache this subtree like [`Self::cache`], also mixing `key` into its invalidation signature.
         [el(e)] cache_key(key: u64) => {
             rune_core::render_used::mark_layer_isolation(); e.vis_flags.set(VisualFlags::CACHE, true);

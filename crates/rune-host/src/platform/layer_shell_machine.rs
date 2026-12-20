@@ -1,66 +1,105 @@
 //! The layer surface's own state, kept out of `platform/layer_shell.rs` (which only builds on
-//! unix) so its tests run headless on every host: which finger the surface has, and how far the
-//! compositor has got with saying how big it is.
+//! unix) so its tests run headless on every host.
 
-/// One touch on the surface. It takes one finger at a time: a second finger's events are ignored
-/// until the first lifts, so a tap is exactly one press and one release.
+/// Track each contact delivered to the layer, including secondary fingers.
 #[doc(hidden)] pub mod touch {
-    use crate::machine::Effects;
+    use crate::TouchPhase;
 
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[doc(hidden)] pub enum State {
-        /// No finger down.
-        #[default]
-        Up,
-        /// `id`'s finger is down.
-        Down { id: i32 },
+    #[derive(Debug, Default)]
+    #[doc(hidden)] pub struct State {
+        first: Option<Contact>,
+        others: Vec<Contact>,
+    }
+
+    impl State {
+        fn get(&mut self, id: i32) -> Option<&mut Contact> {
+            if self.first.is_some_and(|c| c.id == id) {
+                self.first.as_mut()
+            } else {
+                self.others.iter_mut().find(|c| c.id == id)
+            }
+        }
+
+        fn remove(&mut self, id: i32) -> Option<Contact> {
+            if self.first.is_some_and(|c| c.id == id) {
+                std::mem::replace(&mut self.first, self.others.pop())
+            } else {
+                let i = self.others.iter().position(|c| c.id == id)?;
+                Some(self.others.swap_remove(i))
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Contact {
+        id: i32,
+        x: f32,
+        y: f32,
+        started: u32,
+        time: u32,
+    }
+
+    impl Contact {
+        fn sample(self, phase: TouchPhase, last: bool) -> Sample {
+            // Wayland events carry wrapping 32-bit milliseconds. Keep the time
+            // between samples even when all events arrived in one socket read.
+            let time = f64::from(self.time.wrapping_sub(self.started)) * 0.001;
+            Sample { id: self.id as u32 as u64, phase, x: self.x, y: self.y, time, last }
+        }
     }
 
     /// What the compositor said about a touch.
     #[derive(Clone, Copy, Debug, PartialEq)]
     #[doc(hidden)] pub enum Event {
-        Down { id: i32, x: f32, y: f32 },
-        Motion { id: i32, x: f32, y: f32 },
-        Up { id: i32 },
+        Down { id: i32, x: f32, y: f32, time: u32 },
+        Motion { id: i32, x: f32, y: f32, time: u32 },
+        Up { id: i32, time: u32 },
         /// The compositor took the touch for a system gesture of its own.
         Cancel,
-        /// The seat went away: nothing more arrives for this finger.
-        Gone,
     }
 
-    /// What a touch means for the surface's input, in the order it means it.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    #[doc(hidden)] pub enum Effect {
-        Move(f32, f32),
-        Press,
-        Release,
-        Leave,
-        /// Ends the active press or drag as cancelled without a release or drop.
-        Cancel,
+    #[doc(hidden)] pub struct Sample {
+        pub id: u64,
+        pub phase: TouchPhase,
+        pub x: f32,
+        pub y: f32,
+        pub time: f64,
+        /// On release or cancel, no contacts remain on this surface.
+        pub last: bool,
     }
 
-    /// The finger after `event`, and the input the caller queues.
-    #[doc(hidden)] pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
-        match (*state, event) {
-            (State::Up, Event::Down { id, x, y }) => {
-                *state = State::Down { id };
-                Effects::two(Effect::Move(x, y), Effect::Press)
+    #[doc(hidden)] pub fn step(state: &mut State, event: Event, mut emit: impl FnMut(Sample)) {
+        match event {
+            Event::Down { id, x, y, time } => {
+                if state.get(id).is_some() { return; }
+                let contact = Contact { id, x, y, started: time, time };
+                if state.first.is_none() {
+                    state.first = Some(contact);
+                } else {
+                    state.others.push(contact);
+                }
+                emit(contact.sample(TouchPhase::Started, false));
             }
-            (State::Down { id }, Event::Motion { id: moving, x, y }) if id == moving => Effects::one(Effect::Move(x, y)),
-            (State::Down { id }, Event::Up { id: lifted }) if id == lifted => {
-                *state = State::Up;
-                Effects::two(Effect::Release, Effect::Leave)
+            Event::Motion { id, x, y, time } => {
+                if let Some(contact) = state.get(id) {
+                    *contact = Contact { x, y, time, ..*contact };
+                    emit(contact.sample(TouchPhase::Moved, false));
+                }
             }
-            // Cancel ends the active press or drag as cancelled without delivering a click or drop.
-            (State::Down { .. }, Event::Cancel) => {
-                *state = State::Up;
-                Effects::one(Effect::Cancel)
+            Event::Up { id, time } => {
+                if let Some(contact) = state.remove(id) {
+                    emit(Contact { time, ..contact }.sample(TouchPhase::Ended, state.first.is_none()));
+                }
             }
-            (_, Event::Gone) => {
-                *state = State::Up;
-                Effects::none()
+            Event::Cancel => {
+                for contact in state.others.drain(..) {
+                    emit(contact.sample(TouchPhase::Cancelled, false));
+                }
+                if let Some(contact) = state.first.take() {
+                    emit(contact.sample(TouchPhase::Cancelled, true));
+                }
             }
-            _ => Effects::none(),
         }
     }
 }
