@@ -20,7 +20,12 @@ pub fn main() {
         .args(Vec::new()).windowless();
     let layer = app.overlay(OverlaySpec::new("sample", (40., 40.), |value: &bool, _| {
         BUILDS.fetch_add(1, Ordering::SeqCst);
-        el().size(40., 40.).fill(oklcha(if *value { 0.8 } else { 0.2 }, 0., 0., 1.))
+        let panel = el().size(40., 40.).fill(oklcha(if *value { 0.8 } else { 0.2 }, 0., 0., 1.));
+        if *value {
+            panel.child(el().size(24., 24.).backdrop_blur(4.))
+        } else {
+            panel
+        }
     }).observe_layer_presents(
         |value| {
             if !*value { return None; }

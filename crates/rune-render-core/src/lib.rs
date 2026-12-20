@@ -279,6 +279,8 @@ pub mod scaled;
 pub mod shader_check;
 #[doc(hidden)]
 pub mod surface_alpha;
+#[cfg(any(feature = "partial-damage", test, all(target_os = "linux", feature = "gles")))]
+mod surface_blit;
 #[cfg(feature = "media")]
 #[doc(hidden)]
 pub mod surface_hooks;

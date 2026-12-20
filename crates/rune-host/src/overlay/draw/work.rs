@@ -202,6 +202,10 @@ use crate::frame::host_step::{
     ) else {
         unreachable!("overlay surface, renderer and gpu live across frame");
     };
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    crate::window::surface::usage::sync_gles_composition(
+        gpu, &live.config, overlay.app.rt(), overlay.app.has_compositor(), &mut live.alpha,
+    );
     let target_format = crate::window::blend_target(live.config.format, overlay.app.rt().srgb_blend());
     let view = drawable.texture.create_view(&rune_gpu::TextureViewDescriptor {
         format: (target_format != live.config.format).then_some(target_format),

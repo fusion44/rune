@@ -86,6 +86,14 @@ fn arm_window_part_damage(
 ) -> RenderPrep<PreparedWindowFrame> {
     let _upload = StageGuard::enter(FrameStage::Upload);
     host.app.rt_mut().frame.clear_default_ui_prepared();
+    // Select the composition target before deciding whether a retained pose
+    // or an unchanged-frame blit may bypass normal encoding.
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    if let (Some(l), Some((gpu, _))) = (host.win.as_mut(), host.gpu.as_ref()) {
+        crate::window::surface::usage::sync_gles_composition(
+            gpu, &l.config, host.app.rt(), host.app.has_compositor(), &mut l.alpha,
+        );
+    }
     let (size, has_alpha) = match host.win.as_ref() {
         Some(l) => ((l.config.width, l.config.height), l.has_offscreen_pass()),
         None => unreachable!("window lives across frame"),

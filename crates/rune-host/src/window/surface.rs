@@ -644,8 +644,8 @@ pub use wide_color::{WideColorBlend, WideColorDepth};
     }
     renderer.attach_text(&mut rt.text.atlas);
     rt.set_outline_gliding(gpu.outline_gliding());
-    if alpha.is_some() {
-        *alpha = Some(crate::render::surface_alpha::AlphaSurface::new(&gpu.device, target, (config.width, config.height)));
+    if let Some(pass) = alpha {
+        pass.reformat(&gpu.device, target, (config.width, config.height));
     }
     true
 }

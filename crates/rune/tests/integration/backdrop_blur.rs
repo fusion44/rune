@@ -7,14 +7,7 @@ const RED: Color = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
 const BLUE: Color = Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 };
 
 fn pixels<S: 'static>(gpu: &Gpu, rt: &mut Runtime<S>, size: (u32, u32)) -> Vec<u8> {
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT_LINEAR);
-    let target = Offscreen::with_format(&gpu.device, size.0, size.1, OFFSCREEN_FORMAT_LINEAR);
-    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    renderer.draw(&mut encoder, &target.view, [0.0, 0.0, 0.0, 1.0]);
-    target.copy(&mut encoder);
-    renderer.submit(&gpu.queue, encoder);
-    target.read(&gpu.device)
+    pixels_with(gpu, rt, size, OFFSCREEN_FORMAT_LINEAR, [0.0, 0.0, 0.0, 1.0])
 }
 
 fn at(px: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
@@ -90,6 +83,56 @@ fn stripes_blur_inside_the_rounded_rect_and_nowhere_else() {
     // Past the rounded corner, inside the rect's bounds.
     assert_eq!(at(&blurred, w, 41, 31), at(&plain, w, 41, 31));
     assert_eq!(at(&blurred, w, 158, 88), at(&plain, w, 158, 88));
+}
+
+/// Model the render-only EGL drawable with a readable destination so we can
+/// compare the final presented pixels (not just the intermediate texture).
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[test]
+fn render_only_gles_blurs_stripes_then_returns_to_direct_rendering() {
+    use rune::wgpu;
+    use rune_host::window::surface::usage::sync_gles_composition;
+
+    let Some(gpu) = Gpu::test_headless() else { return };
+    let size = (200, 120);
+    let mut config = wgpu::SurfaceConfiguration {
+        width: size.0,
+        height: size.1,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: OFFSCREEN_FORMAT,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+        present_mode: wgpu::PresentMode::Fifo,
+        desired_maximum_frame_latency: 2,
+        view_formats: vec![],
+    };
+    let scene = Scene { bars: vec![BAR], blur: true };
+    let mut rt = Runtime::new(scene, stripes, (200.0, 120.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let mut slot = None;
+    sync_gles_composition(&gpu, &config, rt.core(), false, &mut slot);
+    if gpu.backend() != wgpu::Backend::Gl {
+        assert!(slot.is_none(), "non-GL presentation must be unchanged");
+        return;
+    }
+    let pass = slot.as_ref().expect("visible blur needs a copyable target");
+    let px = draw_composition(&gpu, &mut rt, size, OFFSCREEN_FORMAT, [0.0; 4], Some(pass));
+    assert!(spread(&px, 200, 60, 60, 140) <= 3, "stripes must blur inside the bar");
+    assert!(spread(&px, 200, 10, 60, 140) > 200, "stripes outside must stay sharp");
+    assert!((90..=200).contains(&at(&px, 200, 100, 60)[0]), "midpoint must mix black and white");
+
+    config.width = 240;
+    sync_gles_composition(&gpu, &config, rt.core(), false, &mut slot);
+    assert_eq!(slot.as_ref().unwrap().texture().width(), 240);
+    config.usage |= wgpu::TextureUsages::COPY_SRC;
+    sync_gles_composition(&gpu, &config, rt.core(), false, &mut slot);
+    assert!(slot.is_none(), "copyable surfaces need no extra pass");
+    config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    sync_gles_composition(&gpu, &config, rt.core(), false, &mut slot);
+    let mut plain = Runtime::new(Scene { bars: vec![BAR], blur: false }, stripes, (200.0, 120.0), Env::new(false, 1.0));
+    plain.frame(0.0);
+    sync_gles_composition(&gpu, &config, plain.core(), false, &mut slot);
+    assert!(slot.is_none(), "release the intermediate when the blur disappears");
 }
 
 #[test]
@@ -456,12 +499,42 @@ fn pixels_with<S: 'static>(
     format: rune_gpu::TextureFormat,
     clear: [f32; 4],
 ) -> Vec<u8> {
+    // Exercise the final presentation blit as well as direct rendering for
+    // moving backdrops, rounded clips and premultiplied translucent windows.
+    let direct = draw_composition(gpu, rt, size, format, clear, None);
+    #[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+    if gpu.backend() == rune_gpu::Backend::Gl && records(rt) != 0 {
+        let mut slot = None;
+        rune_render_core::surface_alpha::AlphaSurface::sync_passthrough(
+            &mut slot, &gpu.device, format, size, true,
+        );
+        let presented = draw_composition(gpu, rt, size, format, clear, slot.as_ref());
+        let delta = direct.iter().zip(&presented).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(delta <= 1, "{format:?}: presentation changed a channel by {delta}");
+    }
+    direct
+}
+
+fn draw_composition<S: 'static>(
+    gpu: &Gpu,
+    rt: &mut Runtime<S>,
+    size: (u32, u32),
+    format: rune_gpu::TextureFormat,
+    clear: [f32; 4],
+    pass: Option<&rune_render_core::surface_alpha::AlphaSurface>,
+) -> Vec<u8> {
     let mut renderer = Renderer::new(&gpu.device, format);
     renderer.set_srgb_blend(!format.is_srgb());
     let target = Offscreen::with_format(&gpu.device, size.0, size.1, format);
+    // Match window and overlay preparation: scrolling can move a spatial
+    // node without rewriting the instance coordinates under the blur.
+    rune_host::frame::host_step::sync_effect_slices(&mut renderer, rt.core());
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    renderer.draw(&mut encoder, &target.view, clear);
+    renderer.draw(&mut encoder, pass.map_or(&target.view, |p| &p.view), clear);
+    if let Some(pass) = pass {
+        pass.draw(&mut encoder, &target.view);
+    }
     target.copy(&mut encoder);
     renderer.submit(&gpu.queue, encoder);
     target.read(&gpu.device)

@@ -1,5 +1,6 @@
 //! Convert Rune's premultiplied composition to the straight alpha required by
 //! wgpu's straight-alpha surfaces and PNG exports. Metal's CAMetalLayer stays premultiplied.
+//! On render-only GLES surfaces the same copyable target can instead present without conversion.
 /// The pass's shader (`surface_alpha.wgsl`).
 pub const WGSL: &str = super::uber_wgsl::SURFACE_ALPHA;
 
@@ -11,6 +12,8 @@ pub struct AlphaSurface {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     texture: rune_staging::OwnedTexture,
     pipeline: rune_gpu::RenderPipeline,
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    passthrough: bool,
     #[cfg(not(target_arch = "wasm32"))]
     layout: rune_gpu::BindGroupLayout,
     bind: rune_gpu::BindGroup,
@@ -92,12 +95,60 @@ impl AlphaSurface {
             view,
             bind,
             pipeline,
+            #[cfg(all(target_os = "linux", feature = "gles"))]
+            passthrough: false,
             #[cfg(not(target_arch = "wasm32"))]
             layout,
             #[cfg(not(target_arch = "wasm32"))]
             format,
         }
     }
+    /// Keep a copyable, premultiplied composition target only while the host
+    /// needs it. Never replace a real straight-alpha conversion pass.
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    pub fn sync_passthrough(
+        slot: &mut Option<Self>,
+        device: &rune_gpu::Device,
+        format: rune_gpu::TextureFormat,
+        size: (u32, u32),
+        needed: bool,
+    ) {
+        if let Some(pass) = slot {
+            if !pass.passthrough { return; }
+            if !needed {
+                *slot = None;
+                return;
+            }
+            if pass.format == format {
+                pass.resize(device, size);
+                return;
+            }
+        } else if !needed {
+            return;
+        }
+        *slot = Some(Self::passthrough(device, format, size));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "gles"))]
+    fn passthrough(device: &rune_gpu::Device, format: rune_gpu::TextureFormat, size: (u32, u32)) -> Self {
+        let blit = crate::surface_blit::Blit::new(device, format);
+        let (texture, view, bind) = Self::target(device, &blit.layout, format, size);
+        Self {
+            texture, view, bind, format, layout: blit.layout, pipeline: blit.pipeline, passthrough: true,
+        }
+    }
+
+    /// A blend-space switch must preserve the surface's alpha convention.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reformat(&mut self, device: &rune_gpu::Device, format: rune_gpu::TextureFormat, size: (u32, u32)) {
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        if self.passthrough {
+            *self = Self::passthrough(device, format, size);
+            return;
+        }
+        *self = Self::new(device, format, size);
+    }
+
     fn target(device: &rune_gpu::Device, layout: &rune_gpu::BindGroupLayout, format: rune_gpu::TextureFormat, size: (u32, u32))
         -> (rune_staging::OwnedTexture, rune_gpu::TextureView, rune_gpu::BindGroup) {
         let texture = rune_staging::OwnedTexture::from(device.create_texture(&rune_gpu::TextureDescriptor {
@@ -131,7 +182,7 @@ impl AlphaSurface {
         timestamp_writes: Option<rune_gpu::RenderPassTimestampWrites<'_>>,
     ) {
         let mut pass = encoder.begin_render_pass(&rune_gpu::RenderPassDescriptor {
-            label: Some("straight alpha"),
+            label: Some("present composition"),
             color_attachments: &[Some(rune_gpu::RenderPassColorAttachment {
                 view: target, depth_slice: None, resolve_target: None,
                 ops: rune_gpu::Operations { load: rune_gpu::LoadOp::Clear(rune_gpu::Color::TRANSPARENT), store: rune_gpu::StoreOp::Store },

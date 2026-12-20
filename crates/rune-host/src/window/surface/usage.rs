@@ -88,6 +88,29 @@ use crate::machine::Effects;
     has_pending_captures || instances_need_backdrop_copy(instances, viewport, has_compositor)
 }
 
+/// Native EGL drawables advertise only RENDER_ATTACHMENT. Draw the complete
+/// composition (including custom passes) into a sampleable target when needed,
+/// then present it with an exact-texel blit. Never request unsupported usage.
+#[cfg(all(target_os = "linux", feature = "gles", not(feature = "test-gpu-noop")))]
+#[doc(hidden)]
+pub fn sync_gles_composition(
+    gpu: &crate::render::Gpu,
+    config: &rune_gpu::SurfaceConfiguration,
+    rt: &crate::runtime::RuntimeCore,
+    has_compositor: bool,
+    slot: &mut Option<crate::render::surface_alpha::AlphaSurface>,
+) {
+    if gpu.backend() != rune_gpu::Backend::Gl { return; }
+    let size = (config.width, config.height);
+    let needed = !config.usage.contains(rune_gpu::TextureUsages::COPY_SRC)
+        && frame_needs_drawable_copy_src(
+            &rt.instances, size, has_compositor, rt.has_pending_frame_captures(),
+            config.alpha_mode == rune_gpu::CompositeAlphaMode::PostMultiplied,
+        );
+    let format = super::blend_target(config.format, rt.srgb_blend());
+    crate::render::surface_alpha::AlphaSurface::sync_passthrough(slot, &gpu.device, format, size, needed);
+}
+
 /// Explicit state machine tracking lazy `TextureUsages::COPY_SRC` reconfiguration on a Metal
 /// presentation surface.
 #[cfg_attr(not(any(test, feature = "test-hooks", target_vendor = "apple")), allow(dead_code))]
