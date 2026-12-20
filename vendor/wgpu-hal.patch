@@ -11330,3 +11330,179 @@ index 218b9ef..e6e4f53 100644
 +        assert!(unsupported.take_for_present().is_empty());
 +    }
 +}
+
+diff --git a/src/gles/egl.rs b/src/gles/egl.rs
+--- a/src/gles/egl.rs
++++ b/src/gles/egl.rs
+@@ -175,6 +175,11 @@
+     display: khronos_egl::Display,
+     raw: khronos_egl::Context,
+     pbuffer: Option<khronos_egl::Surface>,
++    /// Every `AdapterContext` and `Surface` cloned from one `Inner` shares this
++    /// raw EGL context. Each `AdapterContext` has its own `glow` mutex, so this
++    /// outer mutex is what keeps them from calling `eglMakeCurrent` or GL
++    /// operations concurrently on the same underlying context.
++    access: Arc<Mutex<()>>,
+ }
+ 
+ impl EglContext {
+@@ -251,6 +256,7 @@
+         // NOTE: This is only set to `None` by `Adapter::new_external` which
+         // requires the context to be current when anything that may be holding
+         // the `Arc<AdapterShared>` is dropped.
++        let _access = self.egl.as_ref().map(|egl| egl.access.lock());
+         let _guard = self.egl.as_ref().map(|egl| {
+             egl.make_current();
+             CurrentGuard(egl)
+@@ -271,6 +277,8 @@
+ pub struct AdapterContextLock<'a> {
+     glow: MutexGuard<'a, ManuallyDrop<glow::Context>>,
+     egl: Option<EglContextLock<'a>>,
++    /// Released after `glow` and the EGL unbind above.
++    _access: Option<MutexGuard<'a, ()>>,
+ }
+ 
+ impl<'a> core::ops::Deref for AdapterContextLock<'a> {
+@@ -315,6 +323,7 @@
+     /// do rendering.
+     #[track_caller]
+     pub fn lock<'a>(&'a self) -> AdapterContextLock<'a> {
++        let access = self.egl.as_ref().map(|egl| egl.access.lock());
+         let glow = self
+             .glow
+             // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
+@@ -330,7 +339,11 @@
+             }
+         });
+ 
+-        AdapterContextLock { glow, egl }
++        AdapterContextLock {
++            glow,
++            egl,
++            _access: access,
++        }
+     }
+ }
+ 
+@@ -641,6 +654,7 @@
+                 raw: context,
+                 pbuffer,
+                 version,
++                access: Arc::new(Mutex::new(())),
+             },
+             version,
+             supports_native_window,
+@@ -652,6 +666,7 @@
+ 
+ impl Drop for Inner {
+     fn drop(&mut self) {
++        let _access = self.egl.access.lock();
+         // ERROR: Since EglContext is erroneously Clone, these handles could be copied and
+         // accidentally used elsewhere outside of Inner, despite us assuming ownership and
+         // destroying the handles here.
+@@ -926,6 +941,7 @@
+         use raw_window_handle::RawWindowHandle as Rwh;
+ 
+         let inner = self.inner.lock();
++        let _access = inner.egl.access.lock();
+ 
+         match (window_handle, display_handle) {
+             (Rwh::Xlib(_), _) => {}
+@@ -991,6 +1007,7 @@
+         _surface_hint: Option<&Surface>,
+     ) -> Vec<crate::ExposedAdapter<super::Api>> {
+         let inner = self.inner.lock();
++        let access = inner.egl.access.lock();
+         inner.egl.make_current();
+ 
+         let mut gl = unsafe {
+@@ -1026,6 +1043,7 @@
+         // below but before AdapterContext is constructed.
+         let gl = ManuallyDrop::new(gl);
+         inner.egl.unmake_current();
++        drop(access);
+ 
+         unsafe {
+             super::Adapter::expose(
+@@ -1114,6 +1132,7 @@
+         _suf_texture: super::Texture,
+         context: &AdapterContext,
+     ) -> Result<(), crate::SurfaceError> {
++        let _access = context.egl.as_ref().map(|egl| egl.access.lock());
+         let gl = unsafe { context.get_without_egl_lock() };
+         let swapchain = self.swapchain.read();
+         let sc = swapchain.as_ref().ok_or(crate::SurfaceError::Other(
+@@ -1132,6 +1151,15 @@
+                 log::error!("make_current(surface) failed: {e}");
+                 crate::SurfaceError::Lost
+             })?;
++        struct Bound<'a>(&'a EglContext);
++        impl Drop for Bound<'_> {
++            fn drop(&mut self) {
++                if let Err(e) = self.0.instance.make_current(self.0.display, None, None, None) {
++                    log::error!("make_current(null) failed: {e}");
++                }
++            }
++        }
++        let _bound = Bound(&self.egl);
+ 
+         unsafe { gl.disable(glow::SCISSOR_TEST) };
+         unsafe { gl.color_mask(true, true, true, true) };
+@@ -1175,15 +1203,7 @@
+             .map_err(|e| {
+                 log::error!("swap_buffers failed: {e}");
+                 crate::SurfaceError::Lost
+-                // TODO: should we unset the current context here?
+             })?;
+-        self.egl
+-            .instance
+-            .make_current(self.egl.display, None, None, None)
+-            .map_err(|e| {
+-                log::error!("make_current(null) failed: {e}");
+-                crate::SurfaceError::Lost
+-            })?;
+ 
+         Ok(())
+     }
+@@ -1346,6 +1366,7 @@
+                             .into_iter()
+                             .map(|v| v as usize)
+                             .collect::<Vec<_>>();
++                        let _access = self.egl.access.lock();
+                         unsafe {
+                             egl.create_platform_window_surface(
+                                 self.egl.display,
+@@ -1355,14 +1376,17 @@
+                             )
+                         }
+                     }
+-                    _ => unsafe {
+-                        self.egl.instance.create_window_surface(
+-                            self.egl.display,
+-                            self.config,
+-                            native_window_ptr,
+-                            Some(&attributes),
+-                        )
+-                    },
++                    _ => {
++                        let _access = self.egl.access.lock();
++                        unsafe {
++                            self.egl.instance.create_window_surface(
++                                self.egl.display,
++                                self.config,
++                                native_window_ptr,
++                                Some(&attributes),
++                            )
++                        }
++                    }
+                 };
+ 
+                 match raw_result {
+@@ -1423,6 +1447,7 @@
+ 
+     unsafe fn unconfigure(&self, device: &super::Device) {
+         if let Some((surface, wl_window)) = unsafe { self.unconfigure_impl(device) } {
++            let _access = self.egl.access.lock();
+             self.egl
+                 .instance
+                 .destroy_surface(self.egl.display, surface)
