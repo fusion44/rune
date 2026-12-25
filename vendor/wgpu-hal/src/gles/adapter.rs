@@ -1434,7 +1434,12 @@ impl crate::Adapter for super::Adapter {
                 } else {
                     vec![wgt::PresentMode::Fifo] //TODO
                 },
-                composite_alpha_modes: if cfg!(webgl) {
+                composite_alpha_modes: if {
+                    #[cfg(target_os = "linux")]
+                    { surface.supports_wayland_alpha() }
+                    #[cfg(not(target_os = "linux"))]
+                    { cfg!(webgl) }
+                } {
                     vec![
                         wgt::CompositeAlphaMode::Opaque,
                         wgt::CompositeAlphaMode::PreMultiplied,

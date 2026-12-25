@@ -11506,3 +11506,38 @@ diff --git a/src/gles/egl.rs b/src/gles/egl.rs
              self.egl
                  .instance
                  .destroy_surface(self.egl.display, surface)
+--- a/src/gles/adapter.rs
++++ b/src/gles/adapter.rs
+@@ -1434,7 +1434,12 @@
+                 } else {
+                     vec![wgt::PresentMode::Fifo] //TODO
+                 },
+-                composite_alpha_modes: if cfg!(webgl) {
++                composite_alpha_modes: if {
++                    #[cfg(target_os = "linux")]
++                    { surface.supports_wayland_alpha() }
++                    #[cfg(not(target_os = "linux"))]
++                    { cfg!(webgl) }
++                } {
+                     vec![
+                         wgt::CompositeAlphaMode::Opaque,
+                         wgt::CompositeAlphaMode::PreMultiplied,
+--- a/src/gles/egl.rs
++++ b/src/gles/egl.rs
+@@ -1226,6 +1226,16 @@
+         }
+     }
+ 
++    // Wayland compositor buffers use premultiplied alpha. present() blits
++    // RGBA with color_mask(true, true, true, true); advertise this mode only
++    // when the chosen window configuration actually has an alpha channel.
++    #[cfg(target_os = "linux")]
++    pub(super) fn supports_wayland_alpha(&self) -> bool {
++        matches!(self.raw_window_handle, raw_window_handle::RawWindowHandle::Wayland(_))
++            && self.egl.instance.get_config_attrib(self.egl.display, self.config, khronos_egl::ALPHA_SIZE)
++                .is_ok_and(|bits| bits > 0)
++    }
++
+     pub fn supports_srgb(&self) -> bool {
+         match self.srgb_kind {
+             SrgbFrameBufferKind::None => false,

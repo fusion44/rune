@@ -1,0 +1,1 @@
+- On the Wayland alpha branch, GLES advertises premultiplied transparency for Linux Wayland windows whose selected EGL configuration has an alpha channel, allowing transparent controls over a map surface.

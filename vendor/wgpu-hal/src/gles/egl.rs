@@ -1226,6 +1226,16 @@ impl Surface {
         }
     }
 
+    // Wayland compositor buffers use premultiplied alpha. present() blits
+    // RGBA with color_mask(true, true, true, true); advertise this mode only
+    // when the chosen window configuration actually has an alpha channel.
+    #[cfg(target_os = "linux")]
+    pub(super) fn supports_wayland_alpha(&self) -> bool {
+        matches!(self.raw_window_handle, raw_window_handle::RawWindowHandle::Wayland(_))
+            && self.egl.instance.get_config_attrib(self.egl.display, self.config, khronos_egl::ALPHA_SIZE)
+                .is_ok_and(|bits| bits > 0)
+    }
+
     pub fn supports_srgb(&self) -> bool {
         match self.srgb_kind {
             SrgbFrameBufferKind::None => false,
