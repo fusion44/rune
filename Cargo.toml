@@ -215,8 +215,8 @@ license = "MIT"
 # Last upstream HAL and shader fixes before the direct-backend cutover.
 # Downstream Linux GLES workspace roots should apply the same patches.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c7fd35687764ccd74eddc9f1ca82985526d7ad92" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "c7fd35687764ccd74eddc9f1ca82985526d7ad92" }
+wgpu-hal = { git = "https://github.com/fusion44/rune.git", rev = "10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9" }
+naga = { git = "https://github.com/fusion44/rune.git", rev = "10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9" }
 
 [workspace.dependencies]
 # Internal workspace crates.

@@ -1145,7 +1145,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=c7fd35687764ccd74eddc9f1ca82985526d7ad92#c7fd35687764ccd74eddc9f1ca82985526d7ad92"
+source = "git+https://github.com/fusion44/rune.git?rev=10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9#10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -3637,7 +3637,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=c7fd35687764ccd74eddc9f1ca82985526d7ad92#c7fd35687764ccd74eddc9f1ca82985526d7ad92"
+source = "git+https://github.com/fusion44/rune.git?rev=10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9#10ee2ba134fccf8f77967a5fe1043a1bbc6f34f9"
 dependencies = [
  "android_system_properties",
  "arrayvec",

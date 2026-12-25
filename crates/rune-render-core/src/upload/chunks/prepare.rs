@@ -663,7 +663,7 @@ impl Renderer {
             .uploads
             .chunks
             .as_deref()
-            .map_or_default(ChunkArena::stats);
+            .map_or_else(Default::default, ChunkArena::stats);
         stats.spatial_bytes_uploaded = self
             .uploads
             .spatial

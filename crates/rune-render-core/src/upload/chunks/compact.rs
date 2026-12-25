@@ -527,7 +527,7 @@ impl ChunkArena {
     pub(super) fn take_pending(&mut self) -> PendingCompactScratch {
         self.compact
             .as_deref_mut()
-            .map_or_default(|ca| std::mem::take(&mut ca.pending))
+            .map_or_else(Default::default, |ca| std::mem::take(&mut ca.pending))
     }
 
     #[inline]
