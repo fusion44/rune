@@ -261,13 +261,13 @@ fn deferred_open_urls_queue_only_when_native_and_deferred_and_preserve_callbacks
             .unwrap();
     });
     let deferred = rt.core_mut().host.take_pending_open_urls();
-    assert_eq!(deferred.len(), 1);
-    assert_eq!(deferred[0].url, "https://example.com/wayland");
-    assert!(deferred[0].opened.is_some());
+    let [rune_el::open_url::Launch::Url(link)] = deferred.as_slice() else { panic!("expected one URL") };
+    assert_eq!(link.url, "https://example.com/wayland");
+    assert!(link.opened.is_some());
     assert!(rt.take_url_requests().is_empty());
 
     // Delivering the deferred callback via url_opened wakes the runtime and runs on the next frame.
-    let cb = deferred[0].opened.as_ref().unwrap().take().unwrap();
+    let cb = link.opened.as_ref().unwrap().take().unwrap();
     rt.core_mut().url_opened(cb, Ok(()));
     assert!(rt.keys_queued());
     rt.frame(1.0 / 60.0);
@@ -283,9 +283,33 @@ fn deferred_open_urls_queue_only_when_native_and_deferred_and_preserve_callbacks
         .unwrap();
     });
     let redacted_deferred = rt.core_mut().host.take_pending_open_urls();
-    assert_eq!(redacted_deferred.len(), 2);
-    assert!(redacted_deferred[0].redact_logs);
-    assert!(redacted_deferred[0].opened.is_none());
-    assert!(redacted_deferred[1].redact_logs);
-    assert!(redacted_deferred[1].opened.is_some());
+    use rune_el::open_url::Launch;
+    let [Launch::Url(first), Launch::Url(second)] = redacted_deferred.as_slice() else { panic!("expected two URLs") };
+    assert!(first.redact_logs);
+    assert!(first.opened.is_none());
+    assert!(second.redact_logs);
+    assert!(second.opened.is_some());
+}
+
+#[test]
+fn external_activation_answers_once_and_does_not_open_a_url() {
+    use rune_el::open_url::Launch;
+    let mut rt = Runtime::new((), |_, _| el().size(10.0, 10.0), (50.0, 50.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (send, received) = std::sync::mpsc::channel();
+    let headless = send.clone();
+    rt.update(move |_, tx| tx.request_activation_token(move |token| headless.send(token).unwrap()));
+    assert_eq!(received.try_recv().unwrap(), None);
+
+    rt.core_mut().host.defer_open_urls = true;
+    rt.core_mut().host.open_urls_natively = true;
+    rt.update(move |_, tx| tx.request_activation_token(move |token| send.send(token).unwrap()));
+    let mut deferred = rt.core_mut().host.take_pending_open_urls();
+    let Some(Launch::Token(request)) = deferred.pop() else { panic!("expected a token request") };
+    assert!(deferred.is_empty());
+    request.clone().answer(Some("gesture".into()));
+    request.answer(None);
+    assert_eq!(received.try_recv().unwrap().as_deref(), Some("gesture"));
+    assert!(received.try_recv().is_err());
+    assert!(rt.take_url_requests().is_empty());
 }

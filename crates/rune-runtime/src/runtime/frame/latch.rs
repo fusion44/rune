@@ -314,6 +314,15 @@ impl RuntimeCore {
                 self.commit.dirty = true;
             }
         }
+        for request in tx.take_cold(|cold| &mut cold.activation_requests) {
+            if self.host.defer_open_urls && self.host.open_urls_natively
+                && !crate::compose::offscreen_dialogs_suppressed()
+            {
+                self.host.push_activation_request(request);
+            } else {
+                request.answer(None);
+            }
+        }
         let open_urls = tx.take_cold(|cold| &mut cold.open_urls);
         if !open_urls.is_empty() { self.open_urls(open_urls); }
         let history_urls = tx.take_cold(|cold| &mut cold.history_urls);

@@ -25,7 +25,7 @@ use rune_wayland::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV
 use winit::window::Window;
 
 use crate::machine::{Attempt, Seq};
-use rune_el::open_url::Link;
+use rune_el::open_url::Launch;
 use crate::app::shell_hooks::ExternalLinkQueue;
 use crate::platform::wayland::activation::{State as ActivationState, StartFlush, Wire};
 use crate::platform::wayland::drain_queue;
@@ -189,7 +189,7 @@ struct BoundParts {
     #[doc(hidden)] pub machine: ActivationState,
     #[doc(hidden)] pub seq: Seq,
     #[doc(hidden)] pub pending_token: Option<(Attempt, XdgActivationTokenV1)>,
-    #[doc(hidden)] pub link_queue: ExternalLinkQueue<Link>,
+    #[doc(hidden)] pub link_queue: ExternalLinkQueue<Launch>,
     #[doc(hidden)] pub pending_link_tokens: Vec<(Attempt, XdgActivationTokenV1)>,
     #[doc(hidden)] pub flash_machine: crate::platform::wayland::flash::State,
     #[doc(hidden)] pub pending_flash_token: Option<(Attempt, XdgActivationTokenV1)>,

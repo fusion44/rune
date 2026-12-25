@@ -5,7 +5,7 @@ use rune_wayland::Proxy;
 use rune_wayland::protocol::wl_surface::WlSurface;
 
 use crate::machine::Attempt;
-use rune_el::open_url::Link;
+use rune_el::open_url::Launch;
 use crate::app::shell_hooks::{ExternalLinkEffect, ExternalLinkEvent};
 use crate::platform::wayland::activation::{InputContext, begin_token_request};
 use crate::platform::wayland::drain_queue;
@@ -82,9 +82,9 @@ impl Activator {
 
     fn apply_link_effects(
         &mut self,
-        effects: Vec<ExternalLinkEffect<Link>>,
+        effects: Vec<ExternalLinkEffect<Launch>>,
         mut input: Option<(InputContext, Option<ObjectId>)>,
-        ready: &mut Vec<(Link, Option<String>)>,
+        ready: &mut Vec<(Launch, Option<String>)>,
     ) {
         for effect in effects {
             match effect {
@@ -108,11 +108,11 @@ impl Activator {
     /// returns the link immediately with `None` if async token acquisition is unavailable.
     pub fn request_external_link(
         &mut self,
-        link: Link,
+        link: Launch,
         input: Option<(InputContext, Option<ObjectId>)>,
         allow_async_token: bool,
         now: Instant,
-    ) -> Vec<(Link, Option<String>)> {
+    ) -> Vec<(Launch, Option<String>)> {
         self.drain_events();
         let can_request_token = allow_async_token && self.can_request_token();
         let effects = self.link_queue.step(ExternalLinkEvent::Enqueue {
@@ -127,7 +127,7 @@ impl Activator {
 
     /// Dispatches already-read events without blocking and ticks any pending external-link
     /// deadlines, returning links ready to launch (with their token or `None` on fallback).
-    pub fn poll_external_links(&mut self, now: Instant) -> Vec<(Link, Option<String>)> {
+    pub fn poll_external_links(&mut self, now: Instant) -> Vec<(Launch, Option<String>)> {
         if !self.link_queue.has_pending() {
             return Vec::new();
         }
@@ -161,7 +161,7 @@ impl Activator {
     /// Drains any already-delivered external-link tokens, then destroys every remaining unanswered
     /// `xdg_activation_token_v1` proxy and returns all remaining links for immediate launch
     /// without a token.
-    pub fn flush_external_links(&mut self) -> Vec<(Link, Option<String>)> {
+    pub fn flush_external_links(&mut self) -> Vec<(Launch, Option<String>)> {
         if !self.link_queue.has_pending() {
             return Vec::new();
         }

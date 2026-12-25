@@ -215,7 +215,7 @@ use presentation::FitHold;
     /// `xdg_activation_v1` token non-blockingly before spawning `xdg-open`.
     #[doc(hidden)] pub defer_open_urls: bool,
     /// External links queued for the Wayland window host to launch once `defer_open_urls` is set.
-    pending_open_urls: Vec<crate::open_url::Link>,
+    pending_open_urls: Vec<crate::open_url::Launch>,
     /// True when at least one external link was refused during an offscreen turn.
     offscreen_urls_refused: bool,
     /// `Tx::open_url_then` callbacks refused during an offscreen turn, drained inside the same turn.
@@ -607,7 +607,11 @@ impl HostState {
 
     #[inline]
     #[doc(hidden)] pub fn push_pending_open_urls(&mut self, links: Vec<crate::open_url::Link>) {
-        self.pending_open_urls.extend(links);
+        self.pending_open_urls.extend(links.into_iter().map(crate::open_url::Launch::Url));
+    }
+
+    #[doc(hidden)] pub fn push_activation_request(&mut self, request: crate::open_url::TokenRequest) {
+        self.pending_open_urls.push(crate::open_url::Launch::Token(request));
     }
 
     #[cfg_attr(
@@ -615,7 +619,7 @@ impl HostState {
         allow(dead_code)
     )]
     #[inline]
-    #[doc(hidden)] pub fn take_pending_open_urls(&mut self) -> Vec<crate::open_url::Link> {
+    #[doc(hidden)] pub fn take_pending_open_urls(&mut self) -> Vec<crate::open_url::Launch> {
         std::mem::take(&mut self.pending_open_urls)
     }
 

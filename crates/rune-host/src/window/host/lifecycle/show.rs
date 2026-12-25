@@ -440,14 +440,21 @@ impl Host {
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
     fn launch_external_links(
         &mut self,
-        links: Vec<(rune_el::open_url::Link, Option<String>)>,
+        links: Vec<(rune_el::open_url::Launch, Option<String>)>,
         event_loop: Option<&ActiveEventLoop>,
     ) {
         if links.is_empty() {
             return;
         }
         let mut queued_callbacks = false;
-        for (link, token) in links {
+        for (launch, token) in links {
+            let link = match launch {
+                rune_el::open_url::Launch::Url(link) => link,
+                rune_el::open_url::Launch::Token(request) => {
+                    request.answer(token);
+                    continue;
+                }
+            };
             let result = self.app.rt_mut().host.open_link_with_token(&link, token.as_deref());
             if let Some(f) = link.opened.as_ref().and_then(rune_el::open_url::Opened::take) {
                 self.app.rt_mut().url_opened(f, result);

@@ -454,7 +454,7 @@ fn offscreen_refusal_preserves_genuine_deferred_wayland_links_and_honors_panic_r
     assert!(rt.state, "panicking offscreen refusal callback must enter app panic recovery");
     let kept = rt.core_mut().host.take_pending_open_urls();
     assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].url, "https://real.example");
+    assert!(matches!(&kept[0], rune_el::open_url::Launch::Url(link) if link.url == "https://real.example"));
 }
 
 #[test]

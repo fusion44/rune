@@ -44,6 +44,43 @@ pub struct HistoryRequest {
     pub action: HistoryAction,
 }
 
+/// External launches share the window's seat, serial, queue and bounded timeout.
+#[doc(hidden)]
+pub enum Launch {
+    Url(Link),
+    Token(TokenRequest),
+}
+
+type TokenReply = Box<dyn FnOnce(Option<String>)>;
+
+/// Transactions can be cloned. Only the first delivery consumes the callback.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct TokenRequest(std::rc::Rc<std::cell::Cell<Option<TokenReply>>>);
+
+impl std::fmt::Debug for TokenRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenRequest")
+    }
+}
+
+impl TokenRequest {
+    pub fn answer(self, token: Option<String>) {
+        if let Some(reply) = self.0.take() { reply(token); }
+    }
+}
+
+impl crate::Tx {
+    /// Request a fresh Wayland activation token for this gesture. Use it once,
+    /// immediately, in the recipient's launch context. Replies with None on
+    /// other hosts or if the compositor refuses or times out.
+    pub fn request_activation_token(&mut self, reply: impl FnOnce(Option<String>) + 'static) {
+        self.cold_mut().activation_requests.push(TokenRequest(
+            std::rc::Rc::new(std::cell::Cell::new(Some(Box::new(reply)))),
+        ));
+    }
+}
+
 /// A link a handler asked to open, already checked.
 #[derive(Clone, PartialEq, Eq)]
 #[doc(hidden)] pub struct Link {
