@@ -18,6 +18,7 @@ const CACHE_TAG_MARK: u8 = 4;
 const CACHE_TAG_BROWSE: u8 = 5;
 const CACHE_TAG_SCROLL: u8 = 6;
 const CACHE_TAG_INPUT_SCROLL: u8 = 7;
+const CACHE_TAG_IMAGE: u8 = 8;
 
 #[derive(Clone, Copy)]
 #[doc(hidden)] pub struct FocusFrame<'a> {
@@ -269,6 +270,12 @@ impl PaintCacheLayerCoreExt for RuntimeCore {
                     && !n.parent().is_some_and(|p| self.paint.cache_inside_scratch[p]);
                 let track_live = if cache_root { store.is_node_animating_except(n.id, P_CACHE_FROST) }
                     else { store.is_node_animating(n.id) };
+                let live_pixels = n.vis.pixels.as_ref().is_some_and(|pixels| {
+                    let Some(signature) = pixels.still_signature() else { return true };
+                    let raw = tagged_hash(CACHE_TAG_IMAGE, n.id.0, |h| signature.hash(h));
+                    fold_cache_hash(&mut self.paint.cache_paint_scratch, i, raw);
+                    false
+                });
                 let live = track_live
                     // Sticky, anchored, descendant `clip_in_scroll`, and `backdrop_blur` nodes
                     // depend on live viewport/scroll bounds rather than subtree-local origin.
@@ -299,9 +306,7 @@ impl PaintCacheLayerCoreExt for RuntimeCore {
                     || (!self.motion.flying.is_empty() && self.motion.flying.iter().any(|f| f.0 == n.id))
                     || (!self.motion.flights().is_empty() && self.motion.flights().iter().any(|f| f.departs(&n.path, n.key.as_deref()) || f.lands(&n.path, n.key.as_deref())))
                     || n.vis.effect.is_some()
-                    // A publication or animation frame can replace texels without moving the
-                    // atlas slot, so identical image primitives do not imply identical raster contents.
-                    || n.vis.pixels.is_some()
+                    || live_pixels
                     || n.vis.web_image.is_some()
                     || n.native_view.is_some()
                     || n.text().is_some_and(|t| t.cold.pills.iter().any(crate::text::PillChip::has_image))

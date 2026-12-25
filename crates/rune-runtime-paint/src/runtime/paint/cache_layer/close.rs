@@ -56,6 +56,8 @@ impl PaintStateCacheLayerCloseExt for state::PaintState {
         let bounds = cached_bounds([ac.origin[0], ac.origin[1], ac.origin[0] + ac.size[0], ac.origin[1] + ac.size[1]], &instances[start + 1..]);
         let mut h = rune_motion::Fx::default();
         h.write_u64(ac.node_id.0);
+        // Atlas placement alone cannot distinguish replacement images.
+        h.write_u64(self.cache_paint_scratch[ac.node_index]);
         // Blur is baked into the target, unlike opacity and clipping on the composite.
         h.write_u32(instances[start].params[2].to_bits());
         h.write_u8(self.srgb_blend as u8 | (text.smoothing as u8) << 1);

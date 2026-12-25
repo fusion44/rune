@@ -718,6 +718,19 @@ impl Pixels {
         self.inner.frame.lock().unwrap_or_else(|e| e.into_inner()).data.opaque()
     }
 
+    /// Only published, retained stills have a stable atlas image between
+    /// generations. A playback clock can change texels without a publication.
+    #[doc(hidden)]
+    pub fn still_signature(&self) -> Option<(u64, u64)> {
+        let state = self.image_state()?;
+        if !state.is_ready() { return None; }
+        let Ok(crate::DecodedSlot::Retained(decoded)) = state.decoded.get()? else { return None };
+        if decoded.motion.is_some() || !decoded.is_non_empty() { return None; }
+        let frame = self.inner.frame.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(&frame.data, FrameData::Mips(data) if Arc::ptr_eq(data, decoded))
+            .then_some((self.id, frame.generation))
+    }
+
     #[doc(hidden)]
     pub fn signature(&self) -> (u64, u64) {
         let frame = self.inner.frame.lock().unwrap_or_else(|e| e.into_inner());
