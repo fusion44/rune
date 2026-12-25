@@ -1,0 +1,14 @@
+Rune touch scrolling
+
+Android Open Source Project, frameworks/native/libs/input/Resampler.cpp
+Copyright 2024 The Android Open Source Project
+Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE).
+https://android.googlesource.com/platform/frameworks/native/+/4f463a6b1de9198963dc6aff74154a504ba3f8f6/libs/input/Resampler.cpp
+
+DerivOS adapted the interpolation and bounded extrapolation approach in Rust.
+It operates on scroll displacement, follows the display refresh grid, targets
+8 ms before the frame and uses actual positions on stops and reversals.
+
+The nonblocking Wayland input read was inspired by the Android Open Source
+Project's description of batched input consumption:
+https://android.googlesource.com/platform/frameworks/base/+/1cdfff555f4a21f71ccc978290e2e212e2f8b168/core/jni/android_view_InputEventReceiver.md

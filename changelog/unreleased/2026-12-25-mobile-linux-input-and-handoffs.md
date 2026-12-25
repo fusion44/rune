@@ -1,0 +1,1 @@
+- On Linux phones, align touch scrolling with display frames, reuse still image layers, and serialize shared EGL context access. Wayland apps can request activation tokens and use Rune’s portal parent, and media playback handles Linux byte ranges. The mobile port also builds with Rust 1.95.

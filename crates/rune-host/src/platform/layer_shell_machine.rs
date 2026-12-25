@@ -12,6 +12,11 @@
     }
 
     impl State {
+        pub(crate) fn single_clock(&self) -> Option<(u64, u32, u32)> {
+            let c = self.first?;
+            self.others.is_empty().then_some((c.id as u32 as u64, c.started, c.time))
+        }
+
         fn get(&mut self, id: i32) -> Option<&mut Contact> {
             if self.first.is_some_and(|c| c.id == id) {
                 self.first.as_mut()

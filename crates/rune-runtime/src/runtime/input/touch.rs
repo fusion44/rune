@@ -49,10 +49,14 @@ use super::*;
 
 pub use rune_el::runtime::touch::TouchPhase;
 
+mod pan_samples;
+use pan_samples::PanSamples;
+
 /// What touches are doing: the touch contact state machine, its hold timer sub-machine, and
 /// the viewport a touch holds or flung.
 #[derive(Default)]
 #[doc(hidden)] pub struct Touch {
+    pan_samples: PanSamples,
     #[doc(hidden)] pub scroll: Option<scroll_touch::TouchScroll>,
     #[doc(hidden)] pub state: TouchState,
     /// True while inside `touch_down` or `touch_up`, so synthetic pointer position syncs and
@@ -391,6 +395,7 @@ impl RuntimeCore {
                 }
                 TouchEffect::ClearTitlebar => self.host.titlebar.clear(),
                 TouchEffect::BeginPan { origin, horizontal, vertical } => {
+                    self.pointer.touch.pan_samples = PanSamples::default();
                     let pan_id = self.touch_scroll_pan(origin.0, origin.1, horizontal, vertical).0;
                     if pan_id.is_some() && self.pointer.app_drag.is_pending() {
                         self.cancel_app_drag_with(false);
@@ -402,17 +407,16 @@ impl RuntimeCore {
                     self.begin_touch_keyboard_dismiss(origin, horizontal, pan_id, self.pointer.touch.down_time);
                 }
                 TouchEffect::PanMove { scroll, along } => {
-                    let before_offset = self
-                        .paint
-                        .has_active_retained_layers()
-                        .then(|| self.scroll.scrolls.get(&scroll).map(|s| (s.x.offset, s.offset)))
-                        .flatten();
-                    self.touch_scroll_move(scroll, along);
-                    if self.paint.has_active_retained_layers() {
-                        let _ = self.route_touch_scroll_to_retained_pose(scroll, before_offset);
+                    if let Some(time) = self.pointer.touch.event_time {
+                        self.pointer.touch.pan_samples.record((time * 1000.0).round(), along);
                     }
+                    self.apply_pan_position(scroll, along);
                 }
                 TouchEffect::EndScroll { scroll, velocity } => {
+                    let pan = std::mem::take(&mut self.pointer.touch.pan_samples);
+                    if pan.adjusted && let Some(id) = scroll {
+                        self.apply_pan_position(id, pan.latest());
+                    }
                     self.finish_touch_keyboard_dismiss(true);
                     self.touch_scroll_end(scroll, velocity);
                 }
@@ -554,6 +558,34 @@ impl RuntimeCore {
         self.pointer.touch.down_time = time;
         self.pointer.touch.down_telemetry = self.scoped_pointer_telemetry();
         self.dispatch_touch(app, TouchInput::StartSingle { id, pos: (x, y), time, mode });
+    }
+
+    fn apply_pan_position(&mut self, scroll: NodeId, along: f32) {
+        let retained = self.paint.has_active_retained_layers();
+        let before = if retained {
+            self.scroll.scrolls.get(&scroll).map(|s| (s.x.offset, s.offset))
+        } else { None };
+        self.touch_scroll_move(scroll, along);
+        if retained {
+            let _ = self.route_touch_scroll_to_retained_pose(scroll, before);
+        }
+    }
+
+    /// Adjust only an established pan. Keep presses, gesture recognition, rubber
+    /// bands and release velocity on the physical samples.
+    #[doc(hidden)]
+    pub fn align_touch_pan(&mut self, finger: u64, last: f64, now: f64, period: f64) {
+        let Some(scroll_touch::TouchScroll::Dragging { id, origin, horizontal, .. }) =
+            self.pointer.touch_scroll() else { return };
+        if !self.pointer.touch.state.single().is_some_and(|f| f.id == finger) { return; }
+        let pan = &mut self.pointer.touch.pan_samples;
+        let Some(along) = pan.sample(last, now, period) else { return };
+        let Some(st) = self.scroll.scrolls.get_mut(&id) else { return };
+        let raw = origin + if horizontal { st.x.toward(f64::from(along)) } else { -f64::from(along) };
+        let (offset, max) = st.axis(horizontal);
+        if !(0.0..=max).contains(offset) || !(0.0..=max).contains(&raw) { return; }
+        pan.adjusted = true;
+        self.apply_pan_position(id, along);
     }
 
     fn touch_move(&mut self, app: &dyn ViewDriver, id: u64, x: f32, y: f32, time: f64) {

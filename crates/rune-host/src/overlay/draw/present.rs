@@ -786,6 +786,13 @@ fn step_runtime(overlay: &mut OverlayFrame<'_>) -> StepInfo {
         overlay.only_loops = false;
         overlay.core.dirty = true;
     }
+    #[cfg(target_os = "linux")]
+    if !overlay.prewarm
+        && let Some(Live { backing: Backing::Layer(layer), .. }) = overlay.core.surface.live()
+        && let Some((id, last, now, period)) = layer.drag_frame()
+    {
+        overlay.app.rt_mut().align_touch_pan(id, last, now, period);
+    }
     let stepped = frame::step_runtime_core(
         overlay.app,
         &mut overlay.core.clock,

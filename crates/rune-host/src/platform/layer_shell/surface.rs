@@ -524,11 +524,49 @@ impl LayerSurface {
     /// Next held-key repeat deadline for the overlay's wake timer, or `None` when idle.
     pub fn repeat_deadline(&self) -> Option<crate::time::Instant> { self.state.repeat.deadline() }
 
+    // Inspired by AOSP batched input consumption (android_view_InputEventReceiver.md).
+    // As in the synchronous clipboard path, never wait for a new event. Keep all
+    // protocol events ordered and let the normal turn resolve focus, close and resize.
+    #[allow(unsafe_code)]
+    fn read_available(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        let Some(guard) = self.queue.prepare_read() else { return true };
+        let mut fd = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: fd is borrowed from the live guard, and poll sees one initialized entry.
+        if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 { return false; }
+        let _ = guard.read();
+        true
+    }
+
+    /// Finger id, last sample and frame time relative to touch-down, and refresh period (ms).
+    #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    pub(crate) fn drag_frame(&self) -> Option<(u64, f64, f64, f64)> {
+        let (id, started, last) = self.state.contacts.single_clock()?;
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: ts is writable. On Raven, Niri uses CLOCK_MONOTONIC input timestamps.
+        if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 { return None; }
+        let millis = (ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000) as u32;
+        let age = millis.wrapping_sub(last);
+        if age > 24 { return None; }
+        let elapsed = f64::from(last.wrapping_sub(started));
+        let now = elapsed + f64::from(age) + (ts.tv_nsec % 1_000_000) as f64 / 1e6;
+        let refresh = self.refresh_rate_millihertz().filter(|r| *r > 0)?;
+        Some((id, elapsed, now, 1e6 / f64::from(refresh)))
+    }
+
     /// Handles what the compositor sent since the last call (winit reads the socket) and fires
     /// any due held-key repeat.
     pub fn dispatch(&mut self) -> Changes {
         let armed = self.state.repeat.attempt();
         self.turn(true);
+        if self.frame_ready() && self.state.contacts.single_clock().is_some() && self.read_available() {
+            self.turn(true);
+        }
         if !self.is_ending() && let Some(attempt) = armed {
             self.state.fire_repeat(attempt, crate::time::now());
         }
