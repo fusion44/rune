@@ -45,6 +45,8 @@ pub use photos::{PhotoFilter, PhotoPickerError, PhotoPickerOptions, PhotoPickerR
 
 #[cfg(all(feature = "native-file-dialog", target_os = "linux"))]
 #[doc(hidden)] pub mod portal;
+#[cfg(all(feature = "native-file-dialog", target_os = "linux"))]
+pub use portal::portal_parent;
 #[cfg(all(not(target_arch = "wasm32"), any(all(feature = "native-file-dialog", target_os = "linux"), all(feature = "desktop-shell", any(test, feature = "test-hooks")))))]
 #[doc(hidden)] pub mod portal_format;
 #[cfg(all(feature = "native-file-dialog", target_os = "linux"))]

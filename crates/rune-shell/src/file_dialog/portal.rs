@@ -256,9 +256,14 @@ async fn show_outcome_with_parent(
     multiple: bool,
     options: FileDialogOptions,
 ) -> DialogOutcome {
+    show_outcome_with_parent(kind, multiple, options, portal_parent()).await
+}
+
+/// Return the focused toplevel's portal identifier. Call on the UI thread
+/// before dispatching a request to a worker.
+pub fn portal_parent() -> String {
     let wayland = crate::platform::wayland::foreign::wire::parent();
-    let parent = parent_window(super::presenter::focused_x11_parent(), wayland.as_deref());
-    show_outcome_with_parent(kind, multiple, options, parent).await
+    parent_window(super::presenter::focused_x11_parent(), wayland.as_deref())
 }
 
 /// Presents a standalone portal FileChooser with an empty `parent_window` (`""`) so a floating

@@ -20,7 +20,7 @@ use super::{GstBusRef, GstCapsRef, GstSampleRef};
 
 // Chunk bounds for `appsrc` reads.
 const APPSRC_DEFAULT_CHUNK: usize = 64 * 1024;
-const APPSRC_MAX_CHUNK: usize = 256 * 1024;
+const APPSRC_MAX_CHUNK: usize = 16 * 1024 * 1024;
 
 /// Owned, sunk reference to a `GstElement` (always released with `gst_object_unref` on `Drop`).
 pub(crate) struct GstElementRef {
@@ -705,21 +705,32 @@ unsafe extern "C" fn on_appsrc_need_data(
             let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
             return;
         }
-        let want = if length == 0 {
+        // RANDOM_ACCESS uses this as an exact range, including small reads of
+        // container headers. Sending more bytes corrupts qtdemux's sample reads.
+        let requested = if length == 0 || length == c_uint::MAX {
             APPSRC_DEFAULT_CHUNK
         } else {
-            (length as usize).clamp(4096, APPSRC_MAX_CHUNK)
+            length as usize
         };
-        let remaining = usize::try_from(total - pos).unwrap_or(APPSRC_MAX_CHUNK);
-        let mut buf = vec![0u8; want.min(remaining)];
-        let read = match stream.read_at(pos, &mut buf) {
-            Ok(n) if n > 0 => n.min(buf.len()),
-            _ => {
-                // SAFETY: `appsrc` is a live `GstAppSrc*`.
-                let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
-                return;
+        let want = requested.min(usize::try_from(total - pos).unwrap_or(usize::MAX));
+        if want > APPSRC_MAX_CHUNK {
+            // SAFETY: `appsrc` is a live `GstAppSrc*`.
+            let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
+            return;
+        }
+        let mut buf = vec![0u8; want];
+        let mut read = 0;
+        while read < want {
+            match stream.read_at(pos + read as u64, &mut buf[read..]) {
+                Ok(n) if n > 0 && n <= want - read => read += n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                _ => {
+                    // SAFETY: `appsrc` is a live `GstAppSrc*`.
+                    let _flow = unsafe { (ctx.api.gst_app_src_end_of_stream)(appsrc) };
+                    return;
+                }
             }
-        };
+        }
         // SAFETY: `read <= buf.len()`; allocates a `GstBuffer` of `read` bytes, fills it from
         // `buf[..read]`, and transfers ownership to `gst_app_src_push_buffer` (which unrefs the
         // buffer even on non-OK flow returns).
